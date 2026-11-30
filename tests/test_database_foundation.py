@@ -2,6 +2,7 @@ from pathlib import Path
 import unittest
 
 from migration_runner import discover_migrations, split_sql_statements
+from identifiers import new_uuid7, uuid_from_db, uuid_to_db
 from server import create_app
 
 
@@ -55,10 +56,20 @@ class MigrationContractTests(unittest.TestCase):
             "idx_pantry_user_ingredient",
             "idx_recipes_status_prep_time",
             "idx_consumption_user_date",
+            "user_id BINARY(16)",
+            "full_name VARCHAR(60)",
+            "password_hash VARCHAR(255)",
         ]
         for fragment in required_fragments:
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, sql)
+
+    def test_uuid7_binary_round_trip(self):
+        identifier = new_uuid7()
+        self.assertEqual(identifier.version, 7)
+        self.assertEqual(identifier.variant, "specified in RFC 4122")
+        self.assertEqual(len(uuid_to_db(identifier)), 16)
+        self.assertEqual(uuid_from_db(uuid_to_db(identifier)), identifier)
 
     def test_sql_splitter_ignores_comments_and_quoted_semicolons(self):
         sql = "-- comment;\nINSERT INTO T VALUES ('a;b'); /* c; */ SELECT 1;"

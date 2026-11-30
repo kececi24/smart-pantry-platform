@@ -10,6 +10,7 @@ import uuid
 
 from config import Config
 from database import connect_from_config
+from identifiers import new_uuid7, uuid_to_db
 
 
 @unittest.skipUnless(
@@ -27,15 +28,20 @@ class LiveMySQLSchemaTests(unittest.TestCase):
             "DB_CONNECT_TIMEOUT": Config.DB_CONNECT_TIMEOUT,
         }
         self.connection = connect_from_config(config)
+        self.user_id = uuid_to_db(new_uuid7())
         with self.connection.cursor() as cursor:
             cursor.execute(
                 """
-                INSERT INTO Users (full_name, normalized_email, password_hash)
-                VALUES (%s, %s, %s)
+                INSERT INTO Users (user_id, full_name, normalized_email, password_hash)
+                VALUES (%s, %s, %s, %s)
                 """,
-                ("Schema Test User", f"schema-{uuid.uuid4()}@example.test", "test-only"),
+                (
+                    self.user_id,
+                    "Schema Test User",
+                    f"schema-{uuid.uuid4()}@example.test",
+                    "test-only",
+                ),
             )
-            self.user_id = cursor.lastrowid
 
     def tearDown(self):
         self.connection.rollback()
