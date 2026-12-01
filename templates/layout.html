@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta
+      name="description"
+      content="Plan meals around what you already have with a smarter digital pantry."
+    >
+    <title>{% block title %}Home{% endblock %} | PantryPal</title>
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/bulma@1.0.4/css/bulma.min.css"
+    >
+    <link
+      rel="stylesheet"
+      href="{{ url_for('static', filename='css/site.css') }}"
+    >
+    {% block head %}{% endblock %}
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+
+    <header class="site-header">
+      <nav class="navbar site-navbar" aria-label="Main navigation">
+        <div class="container is-max-desktop navbar-shell">
+          <div class="navbar-brand">
+            <a class="navbar-item brand" href="{{ url_for('home_page') }}" aria-label="PantryPal home">
+              <span class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 32 32" role="img">
+                  <path d="M8.5 14.5c0-6.2 4.7-10.4 14-11-1 7.1-4.9 11-11.3 11H8.5Z"/>
+                  <path d="M9.5 13.5c5.1.9 9.1 4.7 10 10.5M9.5 13.5V27"/>
+                </svg>
+              </span>
+              <span>Pantry<span class="brand-accent">Pal</span></span>
+            </a>
+
+            <button
+              class="navbar-burger"
+              type="button"
+              aria-label="Open navigation menu"
+              aria-expanded="false"
+              aria-controls="primary-navigation"
+              data-navbar-burger
+            >
+              <span aria-hidden="true"></span>
+              <span aria-hidden="true"></span>
+              <span aria-hidden="true"></span>
+              <span aria-hidden="true"></span>
+            </button>
+          </div>
+
+          <div id="primary-navigation" class="navbar-menu" data-navbar-menu>
+            <div class="navbar-start nav-links">
+              <a class="navbar-item is-active" href="{{ url_for('home_page') }}" aria-current="page">Home</a>
+              <span class="navbar-item is-disabled" aria-disabled="true">Pantry</span>
+              <span class="navbar-item is-disabled" aria-disabled="true">Recipes</span>
+              <span class="navbar-item is-disabled" aria-disabled="true">Shopping</span>
+              <span class="navbar-item is-disabled" aria-disabled="true">Reports</span>
+            </div>
+
+            <div class="navbar-end">
+              <div class="navbar-item auth-actions">
+                <span class="button is-ghost button-login" aria-disabled="true">Log in</span>
+                <span class="button button-primary" aria-disabled="true">Create account</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </nav>
+    </header>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        <section class="flash-region" aria-label="Notifications">
+          <div class="container is-max-desktop">
+            {% for category, message in messages %}
+              <div class="notification is-{{ category|default('info', true) }}" role="status">
+                {{ message }}
+              </div>
+            {% endfor %}
+          </div>
+        </section>
+      {% endif %}
+    {% endwith %}
+
+    <main id="main-content">
+      {% block content %}{% endblock %}
+    </main>
+
+    <footer class="site-footer">
+      <div class="container is-max-desktop footer-inner">
+        <a class="brand footer-brand" href="{{ url_for('home_page') }}" aria-label="PantryPal home">
+          <span class="brand-mark is-small" aria-hidden="true">
+            <svg viewBox="0 0 32 32" role="img">
+              <path d="M8.5 14.5c0-6.2 4.7-10.4 14-11-1 7.1-4.9 11-11.3 11H8.5Z"/>
+              <path d="M9.5 13.5c5.1.9 9.1 4.7 10 10.5M9.5 13.5V27"/>
+            </svg>
+          </span>
+          <span>Pantry<span class="brand-accent">Pal</span></span>
+        </a>
+        <p>Cook smarter. Waste less. Enjoy more.</p>
+        <p class="footer-note">Recipe and Smart Pantry Platform</p>
+      </div>
+    </footer>
+
+    <script src="{{ url_for('static', filename='js/navbar.js') }}" defer></script>
+    {% block scripts %}{% endblock %}
+  </body>
+</html>

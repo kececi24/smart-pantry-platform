@@ -132,8 +132,8 @@ The design retains the ten core tables proposed in Milestone 1 and adds Units, D
 
 | Column | SQL data type | PK / FK (reference) | Nullability / Uniqueness / Other Constraints |
 | --- | --- | --- | --- |
-| user_id | INT UNSIGNED | PK | NOT NULL, AUTO_INCREMENT |
-| full_name | VARCHAR(120) | — | NOT NULL, nonblank |
+| user_id | BINARY(16) | PK | NOT NULL, application-generated UUIDv7 |
+| full_name | VARCHAR(60) | — | NOT NULL, nonblank |
 | normalized_email | VARCHAR(254) | — | NOT NULL, UNIQUE, utf8mb4_bin collation |
 | password_hash | VARCHAR(255) | — | NOT NULL, Argon2id encoded hash |
 | role | ENUM('member', 'admin') | — | NOT NULL, DEFAULT 'member' |
@@ -148,7 +148,7 @@ The design retains the ten core tables proposed in Milestone 1 and adds Units, D
 
 | Column | SQL data type | PK / FK (reference) | Nullability / Uniqueness / Other Constraints |
 | --- | --- | --- | --- |
-| user_id | INT UNSIGNED | PK, FK → Users(user_id) | NOT NULL, ON DELETE CASCADE |
+| user_id | BINARY(16) | PK, FK → Users(user_id) | NOT NULL, ON DELETE CASCADE |
 | expiry_alert_days | SMALLINT UNSIGNED | — | NOT NULL, DEFAULT 7, CHECK 0 to 365 |
 | preferred_sort_order | ENUM('expiry', 'title', 'prep_time') | — | NOT NULL, DEFAULT 'expiry' |
 | updated_at | DATETIME(6) | — | NOT NULL, current timestamp on insert and update |
@@ -175,7 +175,7 @@ The design retains the ten core tables proposed in Milestone 1 and adds Units, D
 | name | VARCHAR(120) | — | NOT NULL, UNIQUE, nonblank |
 | category | VARCHAR(60) | — | NOT NULL, nonblank |
 | default_unit_id | INT UNSIGNED | FK → Units(unit_id) | NOT NULL |
-| created_by | INT UNSIGNED | FK → Users(user_id) | NULL, ON DELETE SET NULL |
+| created_by | BINARY(16) | FK → Users(user_id) | NULL, ON DELETE SET NULL |
 
 ## Table 5: PantryItems
 
@@ -184,7 +184,7 @@ The design retains the ten core tables proposed in Milestone 1 and adds Units, D
 | Column | SQL data type | PK / FK (reference) | Nullability / Uniqueness / Other Constraints |
 | --- | --- | --- | --- |
 | pantry_item_id | INT UNSIGNED | PK | NOT NULL, AUTO_INCREMENT |
-| user_id | INT UNSIGNED | FK → Users(user_id) | NOT NULL |
+| user_id | BINARY(16) | FK → Users(user_id) | NOT NULL |
 | ingredient_id | INT UNSIGNED | FK → Ingredients(ingredient_id) | NOT NULL |
 | unit_id | INT UNSIGNED | FK → Units(unit_id) | NOT NULL |
 | initial_quantity | DECIMAL(14,6) | — | NOT NULL, CHECK > 0 |
@@ -201,7 +201,7 @@ The design retains the ten core tables proposed in Milestone 1 and adds Units, D
 | Column | SQL data type | PK / FK (reference) | Nullability / Uniqueness / Other Constraints |
 | --- | --- | --- | --- |
 | recipe_id | INT UNSIGNED | PK | NOT NULL, AUTO_INCREMENT |
-| author_id | INT UNSIGNED | FK → Users(user_id) | NOT NULL |
+| author_id | BINARY(16) | FK → Users(user_id) | NOT NULL |
 | title | VARCHAR(160) | — | NOT NULL, nonblank |
 | instructions | TEXT | — | NULL in a draft, required for publication |
 | base_servings | SMALLINT UNSIGNED | — | NOT NULL, CHECK > 0 |
@@ -227,7 +227,7 @@ The design retains the ten core tables proposed in Milestone 1 and adds Units, D
 | Column | SQL data type | PK / FK (reference) | Nullability / Uniqueness / Other Constraints |
 | --- | --- | --- | --- |
 | list_id | INT UNSIGNED | PK | NOT NULL, AUTO_INCREMENT |
-| user_id | INT UNSIGNED | FK → Users(user_id) | NOT NULL |
+| user_id | BINARY(16) | FK → Users(user_id) | NOT NULL |
 | title | VARCHAR(120) | — | NOT NULL, nonblank |
 | status | ENUM('open', 'archived') | — | NOT NULL, DEFAULT 'open' |
 | created_at | DATETIME(6) | — | NOT NULL, current timestamp on insert |
@@ -239,7 +239,7 @@ The design retains the ten core tables proposed in Milestone 1 and adds Units, D
 | Column | SQL data type | PK / FK (reference) | Nullability / Uniqueness / Other Constraints |
 | --- | --- | --- | --- |
 | event_id | INT UNSIGNED | PK | NOT NULL, AUTO_INCREMENT |
-| user_id | INT UNSIGNED | FK → Users(user_id) | NOT NULL |
+| user_id | BINARY(16) | FK → Users(user_id) | NOT NULL |
 | recipe_id | INT UNSIGNED | FK → Recipes(recipe_id) | NULL, ON DELETE SET NULL |
 | event_type | ENUM('cooking', 'direct') | — | NOT NULL |
 | servings_cooked | SMALLINT UNSIGNED | — | NULL for direct events. Required and positive for cooking. |
@@ -286,7 +286,7 @@ The design retains the ten core tables proposed in Milestone 1 and adds Units, D
 
 | Column | SQL data type | PK / FK (reference) | Nullability / Uniqueness / Other Constraints |
 | --- | --- | --- | --- |
-| user_id | INT UNSIGNED | PK, FK → Users(user_id) | NOT NULL, ON DELETE CASCADE |
+| user_id | BINARY(16) | PK, FK → Users(user_id) | NOT NULL, ON DELETE CASCADE |
 | tag_id | INT UNSIGNED | PK, FK → DietaryTags(tag_id) | NOT NULL |
 
 ## Table 14: RecipeDietaryTags

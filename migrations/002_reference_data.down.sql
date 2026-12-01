@@ -1,0 +1,4 @@
+DELETE FROM Ingredients WHERE ingredient_id BETWEEN 1 AND 25;
+DELETE FROM DietaryTags WHERE tag_id BETWEEN 1 AND 6;
+DELETE FROM Units WHERE unit_id BETWEEN 1 AND 10;
+

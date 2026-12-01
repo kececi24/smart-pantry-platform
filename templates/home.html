@@ -1,0 +1,131 @@
+{% extends "layout.html" %}
+
+{% block title %}Smart pantry, better meals{% endblock %}
+
+{% block content %}
+  <section class="hero-section">
+    <div class="hero-orb hero-orb-one" aria-hidden="true"></div>
+    <div class="hero-orb hero-orb-two" aria-hidden="true"></div>
+
+    <div class="container is-max-desktop hero-container">
+      <div class="columns is-vcentered is-variable is-8">
+        <div class="column is-6 hero-copy">
+          <div class="eyebrow">
+            <span class="eyebrow-icon" aria-hidden="true">✦</span>
+            Your kitchen, thoughtfully organized
+          </div>
+          <h1 class="title hero-title">
+            Turn what you have into
+            <span>something delicious.</span>
+          </h1>
+          <p class="hero-description">
+            Keep track of every ingredient, catch food before it expires, and
+            discover recipes that fit your pantry—not the other way around.
+          </p>
+          <div class="hero-actions" aria-label="Account actions coming soon">
+            <span class="button button-primary is-medium" aria-disabled="true">Start organizing</span>
+            <span class="button button-secondary is-medium" aria-disabled="true">I already have an account</span>
+          </div>
+          <p class="hero-assurance">
+            <span aria-hidden="true">✓</span>
+            Simple pantry tracking, designed for everyday cooking
+          </p>
+        </div>
+
+        <div class="column is-6">
+          <div class="product-preview" role="img" aria-label="Illustrative preview of pantry and recipe features">
+            <div class="preview-topbar">
+              <div>
+                <p class="preview-kicker">Good morning</p>
+                <h2 class="preview-title">Your kitchen today</h2>
+              </div>
+              <div class="profile-chip" aria-hidden="true">EA</div>
+            </div>
+
+            <div class="preview-stats">
+              <article class="stat-card">
+                <div class="stat-icon stat-icon-blue" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><path d="M5 8h14l-1 12H6L5 8Zm3 0V6a4 4 0 0 1 8 0v2"/></svg>
+                </div>
+                <div><strong>24</strong><span>Pantry items</span></div>
+              </article>
+              <article class="stat-card">
+                <div class="stat-icon stat-icon-mint" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z"/><path d="M12 7v5l3 2"/></svg>
+                </div>
+                <div><strong>3</strong><span>Expiring soon</span></div>
+              </article>
+            </div>
+
+            <article class="match-card">
+              <div class="match-heading">
+                <div>
+                  <p class="preview-kicker">Best match from your pantry</p>
+                  <h3>Creamy tomato pasta</h3>
+                </div>
+                <span class="match-score">92% match</span>
+              </div>
+              <div class="ingredient-row" aria-label="Matching ingredients">
+                <span>🍅 <small>Tomato</small></span>
+                <span>🍝 <small>Pasta</small></span>
+                <span>🧄 <small>Garlic</small></span>
+                <span class="ingredient-more">+2</span>
+              </div>
+              <div class="match-meta">
+                <span><span aria-hidden="true">◷</span> 25 min</span>
+                <span><span aria-hidden="true">●</span> Easy</span>
+                <span><span aria-hidden="true">♨</span> 4 servings</span>
+              </div>
+            </article>
+
+            <div class="expiry-note">
+              <span class="expiry-icon" aria-hidden="true">!</span>
+              <p><strong>Use it soon</strong><br>Spinach expires in 2 days</p>
+              <span class="expiry-action" aria-hidden="true">View recipes</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="benefits-section" aria-labelledby="benefits-title">
+    <div class="container is-max-desktop">
+      <div class="section-heading has-text-centered">
+        <p class="section-kicker">Everything in its place</p>
+        <h2 id="benefits-title" class="title">A calmer way to manage your kitchen</h2>
+        <p>From groceries to dinner, PantryPal keeps the little details connected.</p>
+      </div>
+
+      <div class="columns is-variable is-5 benefit-grid">
+        <div class="column">
+          <article class="benefit-card">
+            <div class="benefit-icon benefit-icon-blue" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M4 7h16v13H4V7Zm3 0V4h10v3M8 11h8M8 15h5"/></svg>
+            </div>
+            <h3>Know what you have</h3>
+            <p>See quantities and expiry dates at a glance, so ingredients never get forgotten.</p>
+          </article>
+        </div>
+        <div class="column">
+          <article class="benefit-card is-featured">
+            <div class="benefit-icon benefit-icon-mint" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M6 3v7a3 3 0 0 0 6 0V3M9 3v18M17 3v18M17 3c2 2 3 5 3 8h-3"/></svg>
+            </div>
+            <h3>Find your next meal</h3>
+            <p>Match pantry ingredients to recipes and quickly spot anything you are missing.</p>
+          </article>
+        </div>
+        <div class="column">
+          <article class="benefit-card">
+            <div class="benefit-icon benefit-icon-coral" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M5 6h16l-2 8H8L5 3H2M9 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2ZM18 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"/></svg>
+            </div>
+            <h3>Shop with purpose</h3>
+            <p>Turn recipe shortages into a clear shopping list and avoid buying duplicates.</p>
+          </article>
+        </div>
+      </div>
+    </div>
+  </section>
+{% endblock %}
