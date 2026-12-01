@@ -1,18 +1,42 @@
 name: Bug Report
-description: Report a bug in the backend API, mobile app, or CI/Docker setup
+description: Report a bug in the Flask backend, MySQL schema/queries, frontend templates, or setup/migrations
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: dropdown
-    id: component
+    id: module
     attributes:
-      label: Component
-      description: Which part of GymTracker is affected?
+      label: Module / Area
+      description: Which part of the Recipe & Smart Pantry Platform is affected?
       options:
-        - Backend (backend/)
-        - Mobile (mobile/)
-        - CI / Docker (.github/, compose.yaml)
-        - Documentation (docs/)
+        - Accounts & Preferences (FR-01–03, FR-19)
+        - Ingredients, Units & Pantry (FR-04–06, FR-20)
+        - Recipes & Matching (FR-07–10)
+        - Shopping & Purchase Confirmation (FR-11–14)
+        - Consumption, DietaryTags & Reporting (FR-15–18)
+        - Database Migrations & Seeds (migrations/, manage.py)
+        - Frontend Templates / CSS / JS (templates/, static/)
+        - Setup / Tests / Documentation (tests/, docs/, README.md)
+    validations:
+      required: true
+
+  - type: input
+    id: requirement_id
+    attributes:
+      label: Related FR / NFR / WBS ID (optional)
+      description: Reference the affected requirement or WBS task if known.
+      placeholder: "e.g., FR-14, NFR-08, WBS-6.3"
+
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      description: How severe is this defect?
+      options:
+        - Release-blocker (security, auth/ownership bypass, negative stock, partial write, broken migration, data loss)
+        - High (core workflow broken or incorrect matching/shortage/FEFO result)
+        - Medium (non-blocking functional or responsive UI issue)
+        - Low (cosmetic or documentation issue)
     validations:
       required: true
 
@@ -30,9 +54,9 @@ body:
       label: Steps to Reproduce
       description: How can someone reproduce this issue?
       placeholder: |
-        1. Start the backend with `docker compose up` (or open screen X in the app)
-        2. Send request / tap button ...
-        3. Observe error ...
+        1. Apply migrations with `python manage.py db upgrade` and start the Flask server
+        2. Send request / open route in browser ...
+        3. Observe error or unexpected database state ...
     validations:
       required: true
 
@@ -48,8 +72,10 @@ body:
     id: environment
     attributes:
       label: Environment & Logs
-      description: OS, Flutter/Android emulator version, .NET version, or relevant logs/screenshots.
+      description: OS, Python version, MySQL version (>= 8.0.16), browser/viewport, and relevant logs (do not include `.env` secrets).
       placeholder: |
         - OS:
-        - Component version (e.g. Android API level, Docker):
-        - Relevant logs:
+        - Python version:
+        - MySQL version:
+        - Browser / Viewport (e.g., 360px mobile / desktop):
+        - Relevant traceback or SQL error:

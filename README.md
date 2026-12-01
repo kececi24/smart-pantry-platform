@@ -12,7 +12,6 @@ The planned application uses Python and Flask with server-rendered Jinja templat
 - [Project plan](docs/Project_Plan.md)
 - [Milestone 2 data model](docs/Milestone2.md)
 - [Database implementation contract](docs/Database_Implementation.md)
-- [Requirements analysis template](docs/Requirements_Analysis_Template.md)
 
 ## Local Database Setup
 
