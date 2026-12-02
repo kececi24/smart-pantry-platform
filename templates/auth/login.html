@@ -1,0 +1,75 @@
+{% extends "layout.html" %}
+{% from "_form_macros.html" import csrf_field %}
+
+{% block title %}Sign in{% endblock %}
+
+{% block content %}
+  <section class="section auth-section">
+    <div class="container is-max-desktop">
+      <div class="columns is-centered">
+        <div class="column is-7-tablet is-5-desktop">
+          <div class="box auth-card">
+            <h1 class="title is-3">Sign in</h1>
+            <p class="subtitle is-6">
+              Access your personal pantry, preferences, and meal planning.
+            </p>
+
+            {% if form_error %}
+              <div class="notification is-danger is-light" role="alert">
+                {{ form_error }}
+              </div>
+            {% endif %}
+
+            <form method="post" action="{{ url_for('auth.login') }}" novalidate>
+              {{ csrf_field() }}
+              {% if next_url %}
+                <input type="hidden" name="next" value="{{ next_url }}">
+              {% endif %}
+
+              <div class="field">
+                <label class="label" for="login-email">E-mail address</label>
+                <div class="control">
+                  <input
+                    id="login-email"
+                    name="email"
+                    type="email"
+                    maxlength="254"
+                    required
+                    autocomplete="email"
+                    value="{{ form_values.email }}"
+                    class="input"
+                  >
+                </div>
+              </div>
+
+              <div class="field">
+                <label class="label" for="login-password">Password</label>
+                <div class="control">
+                  <input
+                    id="login-password"
+                    name="password"
+                    type="password"
+                    required
+                    autocomplete="current-password"
+                    class="input"
+                  >
+                </div>
+              </div>
+
+              <div class="field mt-5">
+                <button class="button is-primary is-fullwidth" type="submit">
+                  Sign in
+                </button>
+              </div>
+            </form>
+
+            <p class="has-text-centered mt-4">
+              New to PantryPal?
+              <a href="{{ url_for('auth.register') }}">Create an account</a>
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+{% endblock %}

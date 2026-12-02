@@ -1,5 +1,7 @@
 from flask import Flask
 
+from admin_views import admin_bp
+from auth_views import auth_bp
 from config import Config
 import database
 import errors
@@ -21,6 +23,8 @@ def create_app(config_object=None, *, user_loader=None):
     security.init_app(app, user_loader=user_loader)
     errors.register_error_handlers(app)
     app.add_url_rule("/", endpoint="home_page", view_func=views.home_page)
+    app.register_blueprint(auth_bp)
+    app.register_blueprint(admin_bp)
     return app
 
 

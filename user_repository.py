@@ -254,6 +254,14 @@ class UserRepository:
         return updated
 
     @staticmethod
+    def count_users(connection) -> int:
+        """Return the total number of rows in Users for admin pagination."""
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT COUNT(*) AS total FROM Users")
+            row = cursor.fetchone()
+        return int(row["total"]) if row is not None else 0
+
+    @staticmethod
     def list_users(connection, *, limit: int = 50, offset: int = 0) -> list[User]:
         """Return paginated users ordered by created_at DESC, user_id DESC."""
         safe_limit = max(1, min(int(limit), 200))

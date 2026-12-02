@@ -273,6 +273,22 @@ class AccountService:
         return UserRepository.list_users(conn, limit=limit, offset=offset)
 
     @staticmethod
+    def admin_list_users_with_total(
+        acting_admin_id: uuid.UUID,
+        *,
+        limit: int = 25,
+        offset: int = 0,
+        connection=None,
+    ) -> tuple[list[User], int]:
+        """Return paginated users and total user count for an active administrator."""
+        conn = connection or get_db()
+        _require_admin(conn, acting_admin_id)
+        return (
+            UserRepository.list_users(conn, limit=limit, offset=offset),
+            UserRepository.count_users(conn),
+        )
+
+    @staticmethod
     def admin_update_account(
         acting_admin_id: uuid.UUID,
         target_user_id: uuid.UUID,
