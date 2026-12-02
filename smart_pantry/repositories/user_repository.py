@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import uuid
 
-from errors import ConflictError, NotFoundError, ValidationError
-from identifiers import uuid_to_db
-from models import VALID_ROLES, User, UserAuthRecord, coerce_uuid
-from security import AuthenticatedUser
+from smart_pantry.core.errors import ConflictError, NotFoundError, ValidationError
+from smart_pantry.core.identifiers import uuid_to_db
+from smart_pantry.core.security import AuthenticatedUser
+from smart_pantry.models.account import VALID_ROLES, User, UserAuthRecord, coerce_uuid
 
 
 _PUBLIC_COLUMNS = (

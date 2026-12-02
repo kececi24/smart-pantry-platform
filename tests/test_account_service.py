@@ -7,20 +7,23 @@ import unittest
 from unittest.mock import patch
 import uuid
 
-from account_service import AccountService, validate_password_strength
-from config import Config
-from database import connect_from_config
-from errors import (
+from smart_pantry.config import Config
+from smart_pantry.core.database import connect_from_config
+from smart_pantry.core.errors import (
     AuthenticationError,
     AuthorizationError,
     ConflictError,
     ValidationError,
 )
-from identifiers import new_uuid7
-from models import DEFAULT_EXPIRY_ALERT_DAYS, DEFAULT_SORT_ORDER
-from preference_repository import PreferenceRepository
-from security import hash_password, verify_password
-from user_repository import UserRepository
+from smart_pantry.core.identifiers import new_uuid7
+from smart_pantry.core.security import hash_password, verify_password
+from smart_pantry.models.account import DEFAULT_EXPIRY_ALERT_DAYS, DEFAULT_SORT_ORDER
+from smart_pantry.repositories.preference_repository import PreferenceRepository
+from smart_pantry.repositories.user_repository import UserRepository
+from smart_pantry.services.account_service import (
+    AccountService,
+    validate_password_strength,
+)
 
 
 class _FakeConnection:

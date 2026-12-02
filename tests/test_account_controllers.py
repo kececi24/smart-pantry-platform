@@ -8,15 +8,15 @@ import unittest
 from unittest.mock import patch
 import uuid
 
-from account_service import AccountService
-from auth_views import _safe_next_url
-from config import Config, TestConfig
-from database import connect_from_config
-from identifiers import new_uuid7
-from models import User
-import security
-from server import create_app
-from user_repository import UserRepository
+from smart_pantry import create_app
+from smart_pantry.config import Config, TestConfig
+from smart_pantry.controllers.auth import _safe_next_url
+from smart_pantry.core import security
+from smart_pantry.core.database import connect_from_config
+from smart_pantry.core.identifiers import new_uuid7
+from smart_pantry.models.account import User
+from smart_pantry.repositories.user_repository import UserRepository
+from smart_pantry.services.account_service import AccountService
 
 
 _CSRF_INPUT_RE = re.compile(r'name="csrf_token"\s+value="([^"]+)"')

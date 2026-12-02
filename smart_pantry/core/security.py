@@ -16,9 +16,9 @@ from flask import Flask, current_app, g, request
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 import jwt
 
-from database import get_db
-from errors import AuthenticationError, AuthorizationError
-from identifiers import uuid_from_db, uuid_to_db
+from smart_pantry.core.database import get_db
+from smart_pantry.core.errors import AuthenticationError, AuthorizationError
+from smart_pantry.core.identifiers import uuid_from_db, uuid_to_db
 
 
 _PASSWORD_HASHER = PasswordHasher()
