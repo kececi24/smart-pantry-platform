@@ -5,17 +5,31 @@ Examples:
     python manage.py db upgrade
     python manage.py db downgrade
     python manage.py db verify
+    python manage.py seed functional --reset
+    python manage.py seed benchmark-pantry --rows 100000
+    python manage.py seed benchmark-recipes --lines 50000
+    python manage.py seed verify-dry-run
 """
 
 from __future__ import annotations
 
 import argparse
+from datetime import date
 from pathlib import Path
 import sys
 
 from config import Config
 from database import connect_from_config
 from migration_runner import applied_versions, discover_migrations, downgrade_one, upgrade
+from seed_generator import (
+    DEFAULT_REFERENCE_DATE,
+    DEFAULT_SEED,
+    generate_functional_dataset,
+    load_functional_dataset,
+    load_pantry_benchmark,
+    load_recipe_benchmark,
+    validate_dataset_integrity,
+)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -111,33 +125,106 @@ def verify(connection) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Smart Pantry maintenance commands")
-    parser.add_argument("group", choices=["db"])
-    parser.add_argument("action", choices=["status", "upgrade", "downgrade", "verify"])
+    subparsers = parser.add_subparsers(dest="group", required=True)
+
+    db_parser = subparsers.add_parser("db", help="Schema migration commands")
+    db_parser.add_argument(
+        "action", choices=["status", "upgrade", "downgrade", "verify"]
+    )
+
+    seed_parser = subparsers.add_parser("seed", help="Deterministic dataset seeding")
+    seed_parser.add_argument(
+        "action",
+        choices=["functional", "benchmark-pantry", "benchmark-recipes", "verify-dry-run"],
+    )
+    seed_parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    seed_parser.add_argument(
+        "--reference-date",
+        default=DEFAULT_REFERENCE_DATE.isoformat(),
+        help="ISO YYYY-MM-DD reference date for deterministic expiry and reports.",
+    )
+    seed_parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Clear existing seeded rows before loading functional data.",
+    )
+    seed_parser.add_argument("--rows", type=int, default=100_000)
+    seed_parser.add_argument("--lines", type=int, default=50_000)
+    seed_parser.add_argument("--lines-per-recipe", type=int, default=10)
+
     args = parser.parse_args()
 
-    migrations = discover_migrations(MIGRATIONS)
+    if args.group == "seed" and args.action == "verify-dry-run":
+        ref_date = date.fromisoformat(args.reference_date)
+        dataset = generate_functional_dataset(
+            seed=args.seed,
+            reference_date=ref_date,
+            hash_passwords=False,
+        )
+        issues = validate_dataset_integrity(dataset)
+        for table_name, count in dataset.counts().items():
+            print(f"{table_name}: {count}")
+        if issues:
+            for issue in issues[:20]:
+                print(f"INTEGRITY ERROR: {issue}", file=sys.stderr)
+            return 1
+        print("Integrity verification passed (0 issues).")
+        return 0
+
     connection = connect_from_config(config_mapping())
     try:
         require_supported_mysql(connection)
-        if args.action == "status":
-            applied = applied_versions(connection)
-            for migration in migrations:
-                state = "applied" if migration.version in applied else "pending"
-                print(f"{migration.version:03d} {migration.name}: {state}")
-        elif args.action == "upgrade":
-            completed = upgrade(connection, migrations)
-            if not completed:
-                print("Database is already up to date.")
-            for migration in completed:
-                print(f"Applied {migration.version:03d} {migration.name}")
-        elif args.action == "downgrade":
-            migration = downgrade_one(connection, migrations)
-            if migration is None:
-                print("No applied migration to downgrade.")
-            else:
-                print(f"Reverted {migration.version:03d} {migration.name}")
-        elif args.action == "verify":
-            return 0 if verify(connection) else 1
+        if args.group == "db":
+            migrations = discover_migrations(MIGRATIONS)
+            if args.action == "status":
+                applied = applied_versions(connection)
+                for migration in migrations:
+                    state = "applied" if migration.version in applied else "pending"
+                    print(f"{migration.version:03d} {migration.name}: {state}")
+            elif args.action == "upgrade":
+                completed = upgrade(connection, migrations)
+                if not completed:
+                    print("Database is already up to date.")
+                for migration in completed:
+                    print(f"Applied {migration.version:03d} {migration.name}")
+            elif args.action == "downgrade":
+                migration = downgrade_one(connection, migrations)
+                if migration is None:
+                    print("No applied migration to downgrade.")
+                else:
+                    print(f"Reverted {migration.version:03d} {migration.name}")
+            elif args.action == "verify":
+                return 0 if verify(connection) else 1
+        elif args.group == "seed":
+            ref_date = date.fromisoformat(args.reference_date)
+            if args.action == "functional":
+                dataset = generate_functional_dataset(
+                    seed=args.seed,
+                    reference_date=ref_date,
+                    hash_passwords=True,
+                )
+                counts = load_functional_dataset(connection, dataset, reset=args.reset)
+                for table_name, count in counts.items():
+                    print(f"Loaded {table_name}: {count}")
+            elif args.action == "benchmark-pantry":
+                inserted = load_pantry_benchmark(
+                    connection,
+                    seed=args.seed,
+                    reference_date=ref_date,
+                    total_rows=args.rows,
+                )
+                print(f"Loaded benchmark PantryItems rows: {inserted}")
+            elif args.action == "benchmark-recipes":
+                recipes_count, lines_count = load_recipe_benchmark(
+                    connection,
+                    seed=args.seed,
+                    reference_date=ref_date,
+                    total_lines=args.lines,
+                    lines_per_recipe=args.lines_per_recipe,
+                )
+                print(
+                    f"Loaded benchmark Recipes: {recipes_count}, RecipeIngredients: {lines_count}"
+                )
     finally:
         connection.close()
     return 0

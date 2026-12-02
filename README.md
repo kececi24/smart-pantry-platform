@@ -38,6 +38,15 @@ python manage.py db upgrade
 python manage.py db verify
 ```
 
+Generate and load the fixed-seed functional dataset (14 tables) or benchmark fixtures:
+
+```powershell
+python manage.py seed verify-dry-run
+python manage.py seed functional --reset
+python manage.py seed benchmark-pantry --rows 100000
+python manage.py seed benchmark-recipes --lines 50000
+```
+
 Run the database-foundation tests without requiring a live MySQL server:
 
 ```powershell
