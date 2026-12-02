@@ -780,3 +780,70 @@ button:focus-visible {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Catalog and pantry module views (responsive at 360px and desktop) */
+.page-section {
+  padding-block: 2.25rem 3.5rem;
+}
+
+.page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+}
+
+.eyebrow-text {
+  color: var(--blue-700);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  margin-bottom: 0.25rem;
+}
+
+.filter-panel,
+.form-card,
+.empty-state {
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-soft);
+}
+
+.results-meta {
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+  margin-bottom: 0.75rem;
+}
+
+.mobile-cards {
+  display: none;
+}
+
+.mobile-record-card {
+  border: 1px solid var(--border);
+  margin-bottom: 0.85rem;
+}
+
+.mobile-record-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.35rem;
+}
+
+@media (max-width: 768px) {
+  .desktop-table {
+    display: none;
+  }
+
+  .mobile-cards {
+    display: block;
+  }
+
+  .page-section {
+    padding-inline: 0.75rem;
+  }
+}

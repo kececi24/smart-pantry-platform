@@ -1,0 +1,73 @@
+{% extends "layout.html" %}
+
+{% block title %}Measurement Units{% endblock %}
+
+{% block content %}
+<section class="section page-section">
+  <div class="container is-max-desktop">
+    <div class="page-header">
+      <div>
+        <p class="eyebrow-text">Reference Data</p>
+        <h1 class="title is-3">Measurement Units</h1>
+        <p class="subtitle is-6">Units convert through their dimension base unit (gram, milliliter, or piece).</p>
+      </div>
+      <div class="buttons">
+        <a class="button is-link is-light" href="{{ url_for('ingredients.index') }}">Ingredient catalog</a>
+        {% if current_user() and current_user().role == 'admin' %}
+          <a class="button is-primary" href="{{ url_for('ingredients.create_unit') }}">Add unit</a>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="buttons mb-4">
+      <a class="button is-small {% if not selected_type %}is-primary{% else %}is-light{% endif %}" href="{{ url_for('ingredients.units_index') }}">All dimensions</a>
+      {% for mtype in measurement_types %}
+        <a class="button is-small {% if selected_type == mtype %}is-primary{% else %}is-light{% endif %}" href="{{ url_for('ingredients.units_index', measurement_type=mtype) }}">{{ mtype|capitalize }}</a>
+      {% endfor %}
+    </div>
+
+    {% if units %}
+      <div class="table-container">
+        <table class="table is-striped is-hoverable is-fullwidth">
+          <thead>
+            <tr>
+              <th>Symbol</th>
+              <th>Full name</th>
+              <th>Dimension</th>
+              <th>Base multiplier</th>
+              {% if current_user() and current_user().role == 'admin' %}
+                <th class="has-text-right">Actions</th>
+              {% endif %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for unit in units %}
+              <tr>
+                <td><strong>{{ unit.symbol }}</strong></td>
+                <td>{{ unit.full_name }}</td>
+                <td><span class="tag is-info is-light">{{ unit.measurement_type|capitalize }}</span></td>
+                <td>{{ format_quantity(unit.base_multiplier) }}</td>
+                {% if current_user() and current_user().role == 'admin' %}
+                  <td class="has-text-right">
+                    <div class="buttons is-right are-small">
+                      <a class="button is-light" href="{{ url_for('ingredients.edit_unit', unit_id=unit.unit_id) }}">Edit</a>
+                      <form method="post" action="{{ url_for('ingredients.delete_unit', unit_id=unit.unit_id) }}" onsubmit="return confirm('Delete unit {{ unit.symbol }}?');">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button class="button is-danger is-small" type="submit">Delete</button>
+                      </form>
+                    </div>
+                  </td>
+                {% endif %}
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="box empty-state has-text-centered">
+        <p>No measurement units found for this dimension.</p>
+      </div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

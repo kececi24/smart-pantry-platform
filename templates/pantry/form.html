@@ -1,0 +1,173 @@
+{% extends "layout.html" %}
+
+{% block title %}{% if mode == 'edit' %}Edit Pantry Lot{% else %}Add Pantry Lot{% endif %}{% endblock %}
+
+{% block content %}
+<section class="section page-section">
+  <div class="container is-max-desktop">
+    <nav class="breadcrumb" aria-label="breadcrumbs">
+      <ul>
+        <li><a href="{{ url_for('pantry.index') }}">My Pantry</a></li>
+        <li class="is-active"><a href="#" aria-current="page">{% if mode == 'edit' %}Edit lot #{{ lot.pantry_item_id }}{% else %}Add pantry lot{% endif %}</a></li>
+      </ul>
+    </nav>
+
+    <div class="box form-card">
+      <h1 class="title is-3">{% if mode == 'edit' %}Edit pantry lot{% else %}Add a pantry lot{% endif %}</h1>
+
+      {% if lot and lot.is_referenced %}
+        <div class="notification is-info is-light">
+          This lot is linked to consumption history or a confirmed purchase. Its ingredient and unit are locked, and adjusted quantities must preserve restoration capacity.
+        </div>
+      {% endif %}
+
+      {% if form_error %}
+        <div class="notification is-danger is-light" role="alert">{{ form_error }}</div>
+      {% endif %}
+
+      <form method="post" action="{% if mode == 'edit' %}{{ url_for('pantry.edit', pantry_item_id=lot.pantry_item_id) }}{% else %}{{ url_for('pantry.create') }}{% endif %}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+        <div class="field">
+          <label class="label" for="lot-ingredient">Ingredient</label>
+          <div class="control">
+            <div class="select is-fullwidth {% if field_errors.get('ingredient_id') %}is-danger{% endif %}">
+              <select id="lot-ingredient" name="ingredient_id" required>
+                <option value="">Select an ingredient</option>
+                {% for item in ingredients %}
+                  <option
+                    value="{{ item.ingredient_id }}"
+                    data-dimension="{{ item.measurement_type }}"
+                    data-default-unit="{{ item.default_unit_id }}"
+                    {% if form_data.get('ingredient_id') == (item.ingredient_id|string) %}selected{% endif %}
+                  >
+                    {{ item.name }} ({{ item.category }} — {{ item.measurement_type }})
+                  </option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
+          {% if field_errors.get('ingredient_id') %}
+            <p class="help is-danger">{{ field_errors.get('ingredient_id') }}</p>
+          {% endif %}
+        </div>
+
+        <div class="field">
+          <label class="label" for="lot-unit">Measurement unit</label>
+          <div class="control">
+            <div class="select is-fullwidth {% if field_errors.get('unit_id') %}is-danger{% endif %}">
+              <select id="lot-unit" name="unit_id" required>
+                <option value="">Select a compatible unit</option>
+                {% for unit in units %}
+                  <option
+                    value="{{ unit.unit_id }}"
+                    data-dimension="{{ unit.measurement_type }}"
+                    {% if form_data.get('unit_id') == (unit.unit_id|string) %}selected{% endif %}
+                  >
+                    {{ unit.full_name }} ({{ unit.symbol }}) — {{ unit.measurement_type }}
+                  </option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
+          <p class="help">Unit must match the ingredient's measurement dimension (mass, volume, or count).</p>
+          {% if field_errors.get('unit_id') %}
+            <p class="help is-danger">{{ field_errors.get('unit_id') }}</p>
+          {% endif %}
+        </div>
+
+        <div class="columns">
+          <div class="column">
+            <div class="field">
+              <label class="label" for="lot-initial">Initial quantity</label>
+              <div class="control">
+                <input
+                  id="lot-initial"
+                  class="input {% if field_errors.get('initial_quantity') %}is-danger{% endif %}"
+                  type="text"
+                  inputmode="decimal"
+                  name="initial_quantity"
+                  required
+                  value="{{ form_data.get('initial_quantity', '') }}"
+                  placeholder="e.g. 500"
+                >
+              </div>
+              {% if field_errors.get('initial_quantity') %}
+                <p class="help is-danger">{{ field_errors.get('initial_quantity') }}</p>
+              {% endif %}
+            </div>
+          </div>
+
+          <div class="column">
+            <div class="field">
+              <label class="label" for="lot-remaining">Remaining quantity</label>
+              <div class="control">
+                <input
+                  id="lot-remaining"
+                  class="input {% if field_errors.get('remaining_quantity') %}is-danger{% endif %}"
+                  type="text"
+                  inputmode="decimal"
+                  name="remaining_quantity"
+                  {% if mode == 'edit' %}required{% endif %}
+                  value="{{ form_data.get('remaining_quantity', '') }}"
+                  placeholder="{% if mode == 'create' %}Leave blank to match initial{% else %}0 or greater{% endif %}"
+                >
+              </div>
+              {% if field_errors.get('remaining_quantity') %}
+                <p class="help is-danger">{{ field_errors.get('remaining_quantity') }}</p>
+              {% endif %}
+            </div>
+          </div>
+        </div>
+
+        <div class="columns">
+          <div class="column">
+            <div class="field">
+              <label class="label" for="lot-location">Storage location</label>
+              <div class="control">
+                <input
+                  id="lot-location"
+                  class="input {% if field_errors.get('storage_location') %}is-danger{% endif %}"
+                  type="text"
+                  name="storage_location"
+                  maxlength="60"
+                  required
+                  value="{{ form_data.get('storage_location', '') }}"
+                  placeholder="e.g. Fridge, Freezer, Pantry"
+                >
+              </div>
+              {% if field_errors.get('storage_location') %}
+                <p class="help is-danger">{{ field_errors.get('storage_location') }}</p>
+              {% endif %}
+            </div>
+          </div>
+
+          <div class="column">
+            <div class="field">
+              <label class="label" for="lot-expiry">Expiration date (optional)</label>
+              <div class="control">
+                <input
+                  id="lot-expiry"
+                  class="input {% if field_errors.get('expiration_date') %}is-danger{% endif %}"
+                  type="date"
+                  name="expiration_date"
+                  value="{{ form_data.get('expiration_date', '') }}"
+                >
+              </div>
+              <p class="help">Leave blank if the expiration date is unknown.</p>
+              {% if field_errors.get('expiration_date') %}
+                <p class="help is-danger">{{ field_errors.get('expiration_date') }}</p>
+              {% endif %}
+            </div>
+          </div>
+        </div>
+
+        <div class="buttons mt-5">
+          <button class="button is-success" type="submit">{% if mode == 'edit' %}Save lot changes{% else %}Add to pantry{% endif %}</button>
+          <a class="button is-light" href="{{ url_for('pantry.index') }}">Cancel</a>
+        </div>
+      </form>
+    </div>
+  </div>
+</section>
+{% endblock %}
