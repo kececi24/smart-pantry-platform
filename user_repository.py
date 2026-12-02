@@ -14,6 +14,16 @@ from models import VALID_ROLES, User, UserAuthRecord, coerce_uuid
 from security import AuthenticatedUser
 
 
+_PUBLIC_COLUMNS = (
+    "user_id, full_name, normalized_email, role, is_active, "
+    "token_version, created_at, updated_at"
+)
+_AUTH_COLUMNS = (
+    "user_id, full_name, normalized_email, password_hash, role, "
+    "is_active, token_version, created_at, updated_at"
+)
+
+
 def _is_duplicate_entry_error(exc: Exception) -> bool:
     return bool(getattr(exc, "args", None) and exc.args[0] == 1062)
 
@@ -28,6 +38,15 @@ def _row_to_user(row: dict) -> User:
         token_version=int(row["token_version"]),
         created_at=row.get("created_at"),
         updated_at=row.get("updated_at"),
+    )
+
+
+def _row_to_auth_record(row: dict | None) -> UserAuthRecord | None:
+    if row is None:
+        return None
+    return UserAuthRecord(
+        user=_row_to_user(row),
+        password_hash=str(row["password_hash"]),
     )
 
 
@@ -82,38 +101,33 @@ class UserRepository:
 
     @staticmethod
     def find_by_email(connection, normalized_email: str) -> UserAuthRecord | None:
-        """Return UserAuthRecord (User + password_hash) for normalized_email, or None.
-
-        Expected columns in SELECT:
-        user_id, full_name, normalized_email, password_hash, role,
-        is_active, token_version, created_at, updated_at
-        """
+        """Return UserAuthRecord (User + password_hash) for normalized_email, or None."""
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT * FROM Users WHERE normalized_email = %s LIMIT 1",
-                (normalized_email,)
+                f"SELECT {_AUTH_COLUMNS} FROM Users WHERE normalized_email = %s LIMIT 1",
+                (normalized_email,),
             )
             row = cursor.fetchone()
+        return _row_to_auth_record(row)
 
-        if row is None:
-            return None
-        return UserAuthRecord(
-            user=_row_to_user(row),
-            password_hash=str(row["password_hash"]),
-        )
+    @staticmethod
+    def get_auth_by_id(connection, user_id: uuid.UUID) -> UserAuthRecord | None:
+        """Return UserAuthRecord (User + password_hash) for user_id, or None."""
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT {_AUTH_COLUMNS} FROM Users WHERE user_id = %s LIMIT 1",
+                (uuid_to_db(user_id),),
+            )
+            row = cursor.fetchone()
+        return _row_to_auth_record(row)
 
     @staticmethod
     def get_by_id(connection, user_id: uuid.UUID) -> User | None:
-        """Return User for user_id, or None (never select password_hash here).
-
-        Expected columns in SELECT:
-        user_id, full_name, normalized_email, role, is_active,
-        token_version, created_at, updated_at
-        """
+        """Return User for user_id, or None (never select password_hash here)."""
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT user_id, full_name, normalized_email, role, is_active, token_version, created_at, updated_at FROM Users WHERE user_id = %s LIMIT 1",
-                (uuid_to_db(user_id),)
+                f"SELECT {_PUBLIC_COLUMNS} FROM Users WHERE user_id = %s LIMIT 1",
+                (uuid_to_db(user_id),),
             )
             row = cursor.fetchone()
 
@@ -246,7 +260,7 @@ class UserRepository:
         safe_offset = max(0, int(offset))
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT user_id, full_name, normalized_email, role, is_active, token_version, created_at, updated_at FROM Users ORDER BY created_at DESC, user_id DESC LIMIT %s OFFSET %s",
+                f"SELECT {_PUBLIC_COLUMNS} FROM Users ORDER BY created_at DESC, user_id DESC LIMIT %s OFFSET %s",
                 (safe_limit, safe_offset),
             )
             rows = cursor.fetchall()
