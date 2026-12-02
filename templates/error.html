@@ -1,0 +1,26 @@
+{% extends "layout.html" %}
+
+{% block title %}{{ status_code }} {{ error_title }}{% endblock %}
+
+{% block content %}
+  <section class="section">
+    <div class="container is-max-desktop">
+      <div class="box">
+        <p class="tag is-light mb-3">HTTP {{ status_code }}</p>
+        <h1 class="title is-3">{{ error_title }}</h1>
+        <p class="subtitle is-6">{{ error_message }}</p>
+        {% if correlation_id %}
+          <p class="help">Reference ID: <code>{{ correlation_id }}</code></p>
+        {% endif %}
+        <div class="buttons mt-5">
+          {% if status_code == 401 %}
+            <a class="button is-primary" href="{{ url_for('auth.login') }}">Sign in</a>
+            <a class="button is-light" href="{{ url_for('home_page') }}">Back to home</a>
+          {% else %}
+            <a class="button is-primary" href="{{ url_for('home_page') }}">Back to home</a>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  </section>
+{% endblock %}

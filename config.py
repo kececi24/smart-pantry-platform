@@ -29,8 +29,19 @@ class Config:
     DB_PASSWORD = os.getenv("DB_PASSWORD", "")
     DB_CONNECT_TIMEOUT = int(os.getenv("DB_CONNECT_TIMEOUT", "5"))
 
+    JWT_COOKIE_NAME = os.getenv("JWT_COOKIE_NAME", "pantry_access_token")
+    JWT_EXPIRATION_SECONDS = int(os.getenv("JWT_EXPIRATION_SECONDS", "1800"))
+    JWT_ALGORITHM = "HS256"
+
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SAMESITE = "Lax"
+    SESSION_COOKIE_SECURE = _as_bool(os.getenv("COOKIE_SECURE"), default=False)
+
+    CSRF_COOKIE_NAME = os.getenv("CSRF_COOKIE_NAME", "pantry_csrf_token")
+    CSRF_MAX_AGE_SECONDS = int(os.getenv("CSRF_MAX_AGE_SECONDS", "7200"))
+
 
 class TestConfig(Config):
     TESTING = True
-    SECRET_KEY = "test-secret-key"
-
+    SECRET_KEY = "test-secret-key-with-at-least-32-bytes"
+    SESSION_COOKIE_SECURE = False

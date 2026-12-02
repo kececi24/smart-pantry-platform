@@ -1,0 +1,314 @@
+{% extends "layout.html" %}
+{% from "_form_macros.html" import csrf_field, field_error %}
+
+{% block title %}Account & Preferences{% endblock %}
+
+{% block content %}
+  <section class="section">
+    <div class="container is-max-desktop">
+      <div class="level mb-5 account-header">
+        <div class="level-left">
+          <div>
+            <h1 class="title is-3 mb-1">Account &amp; Preferences</h1>
+            <p class="subtitle is-6">
+              Signed in as <strong>{{ account.full_name }}</strong> ({{ account.normalized_email }})
+              <span class="tag is-info is-light ml-2">{{ account.role|capitalize }}</span>
+            </p>
+          </div>
+        </div>
+        <div class="level-right">
+          {% if account.role == 'admin' %}
+            <a class="button is-link is-light" href="{{ url_for('admin.users_index') }}">
+              Manage accounts
+            </a>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="columns is-multiline">
+        <div class="column is-12-tablet is-6-desktop">
+          <div class="box account-card">
+            <h2 class="title is-5">Profile details</h2>
+            {% if active_section == 'profile' and section_error %}
+              <div class="notification is-danger is-light" role="alert">{{ section_error }}</div>
+            {% endif %}
+
+            <form method="post" action="{{ url_for('auth.update_profile') }}" novalidate>
+              {{ csrf_field() }}
+
+              <div class="field">
+                <label class="label" for="profile-full-name">Full name</label>
+                <div class="control">
+                  <input
+                    id="profile-full-name"
+                    name="full_name"
+                    type="text"
+                    maxlength="60"
+                    required
+                    value="{{ profile_form.full_name }}"
+                    class="input {% if active_section == 'profile' and field_errors.get('full_name') %}is-danger{% endif %}"
+                    {% if active_section == 'profile' and field_errors.get('full_name') %}aria-invalid="true" aria-describedby="profile-full-name-error"{% endif %}
+                  >
+                </div>
+                {% if active_section == 'profile' %}
+                  {{ field_error(field_errors, 'full_name', 'profile-full-name-error') }}
+                {% endif %}
+              </div>
+
+              <div class="field">
+                <label class="label" for="profile-email">E-mail address</label>
+                <div class="control">
+                  <input
+                    id="profile-email"
+                    name="email"
+                    type="email"
+                    maxlength="254"
+                    required
+                    value="{{ profile_form.email }}"
+                    class="input {% if active_section == 'profile' and field_errors.get('email') %}is-danger{% endif %}"
+                    {% if active_section == 'profile' and field_errors.get('email') %}aria-invalid="true" aria-describedby="profile-email-error"{% endif %}
+                  >
+                </div>
+                {% if active_section == 'profile' %}
+                  {{ field_error(field_errors, 'email', 'profile-email-error') }}
+                {% endif %}
+              </div>
+
+              <button class="button is-primary" type="submit">Save profile</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="column is-12-tablet is-6-desktop">
+          <div class="box account-card">
+            <h2 class="title is-5">Change password</h2>
+            {% if active_section == 'password' and section_error %}
+              <div class="notification is-danger is-light" role="alert">{{ section_error }}</div>
+            {% endif %}
+
+            <form method="post" action="{{ url_for('auth.change_password') }}" novalidate>
+              {{ csrf_field() }}
+
+              <div class="field">
+                <label class="label" for="pw-current">Current password</label>
+                <div class="control">
+                  <input
+                    id="pw-current"
+                    name="current_password"
+                    type="password"
+                    required
+                    autocomplete="current-password"
+                    class="input {% if active_section == 'password' and field_errors.get('current_password') %}is-danger{% endif %}"
+                    {% if active_section == 'password' and field_errors.get('current_password') %}aria-invalid="true" aria-describedby="pw-current-error"{% endif %}
+                  >
+                </div>
+                {% if active_section == 'password' %}
+                  {{ field_error(field_errors, 'current_password', 'pw-current-error') }}
+                {% endif %}
+              </div>
+
+              <div class="field">
+                <label class="label" for="pw-new">New password</label>
+                <div class="control">
+                  <input
+                    id="pw-new"
+                    name="new_password"
+                    type="password"
+                    minlength="8"
+                    maxlength="128"
+                    required
+                    autocomplete="new-password"
+                    class="input {% if active_section == 'password' and field_errors.get('new_password') %}is-danger{% endif %}"
+                    {% if active_section == 'password' and field_errors.get('new_password') %}aria-invalid="true" aria-describedby="pw-new-error"{% endif %}
+                  >
+                </div>
+                {% if active_section == 'password' %}
+                  {{ field_error(field_errors, 'new_password', 'pw-new-error') }}
+                {% endif %}
+              </div>
+
+              <div class="field">
+                <label class="label" for="pw-confirm">Confirm new password</label>
+                <div class="control">
+                  <input
+                    id="pw-confirm"
+                    name="confirm_new_password"
+                    type="password"
+                    minlength="8"
+                    maxlength="128"
+                    required
+                    autocomplete="new-password"
+                    class="input {% if active_section == 'password' and field_errors.get('confirm_new_password') %}is-danger{% endif %}"
+                    {% if active_section == 'password' and field_errors.get('confirm_new_password') %}aria-invalid="true" aria-describedby="pw-confirm-error"{% endif %}
+                  >
+                </div>
+                {% if active_section == 'password' %}
+                  {{ field_error(field_errors, 'confirm_new_password', 'pw-confirm-error') }}
+                {% endif %}
+              </div>
+
+              <button class="button is-primary" type="submit">Update password</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="column is-12">
+          <div class="box account-card">
+            <div class="level mb-3">
+              <div class="level-left">
+                <h2 class="title is-5 mb-0">Pantry &amp; recipe preferences</h2>
+              </div>
+              <div class="level-right">
+                <form method="post" action="{{ url_for('auth.reset_preferences') }}">
+                  {{ csrf_field() }}
+                  <button class="button is-light is-small" type="submit">
+                    Reset to defaults
+                  </button>
+                </form>
+              </div>
+            </div>
+
+            {% if active_section == 'preferences' and section_error %}
+              <div class="notification is-danger is-light" role="alert">{{ section_error }}</div>
+            {% endif %}
+
+            <form method="post" action="{{ url_for('auth.update_preferences') }}" novalidate>
+              {{ csrf_field() }}
+
+              <div class="columns">
+                <div class="column is-6">
+                  <div class="field">
+                    <label class="label" for="pref-expiry-days">Expiration alert window (days)</label>
+                    <div class="control">
+                      <input
+                        id="pref-expiry-days"
+                        name="expiry_alert_days"
+                        type="number"
+                        min="0"
+                        max="365"
+                        required
+                        value="{{ prefs_form.expiry_alert_days }}"
+                        class="input {% if active_section == 'preferences' and field_errors.get('expiry_alert_days') %}is-danger{% endif %}"
+                        {% if active_section == 'preferences' and field_errors.get('expiry_alert_days') %}aria-invalid="true" aria-describedby="pref-expiry-days-error"{% endif %}
+                      >
+                    </div>
+                    <p class="help">0 to 365 days before recorded expiration.</p>
+                    {% if active_section == 'preferences' %}
+                      {{ field_error(field_errors, 'expiry_alert_days', 'pref-expiry-days-error') }}
+                    {% endif %}
+                  </div>
+                </div>
+
+                <div class="column is-6">
+                  <div class="field">
+                    <label class="label" for="pref-sort-order">Preferred recipe sort order</label>
+                    <div class="control">
+                      <div class="select is-fullwidth {% if active_section == 'preferences' and field_errors.get('preferred_sort_order') %}is-danger{% endif %}">
+                        <select id="pref-sort-order" name="preferred_sort_order">
+                          {% for option in sort_orders %}
+                            <option
+                              value="{{ option }}"
+                              {% if prefs_form.preferred_sort_order == option %}selected{% endif %}
+                            >
+                              {{ option|replace('_', ' ')|capitalize }}
+                            </option>
+                          {% endfor %}
+                        </select>
+                      </div>
+                    </div>
+                    {% if active_section == 'preferences' %}
+                      {{ field_error(field_errors, 'preferred_sort_order', 'pref-sort-order-error') }}
+                    {% endif %}
+                  </div>
+                </div>
+              </div>
+
+              <fieldset class="field">
+                <legend class="label">Dietary tags</legend>
+                {% if available_tags %}
+                  <div class="dietary-tag-grid">
+                    {% for tag in available_tags %}
+                      <label class="checkbox tag-choice" for="dietary-tag-{{ tag.tag_id }}">
+                        <input
+                          id="dietary-tag-{{ tag.tag_id }}"
+                          type="checkbox"
+                          name="tag_ids"
+                          value="{{ tag.tag_id }}"
+                          {% if tag.tag_id in prefs_form.tag_ids %}checked{% endif %}
+                        >
+                        <span>{{ tag.name }}</span>
+                      </label>
+                    {% endfor %}
+                  </div>
+                {% else %}
+                  <p class="has-text-grey">No dietary tags are currently available.</p>
+                {% endif %}
+                {% if active_section == 'preferences' %}
+                  {{ field_error(field_errors, 'tag_ids', 'pref-tags-error') }}
+                {% endif %}
+              </fieldset>
+
+              <button class="button is-primary mt-3" type="submit">Save preferences</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="column is-12">
+          <div class="box account-card danger-card">
+            <h2 class="title is-5 has-text-danger">Delete account</h2>
+            <p class="mb-3">
+              Deleting your account permanently removes your profile, preferences, pantry lots,
+              shopping lists, consumption history, and owned recipes. Shared ingredient catalog
+              entries and other members' past cooking logs remain intact without your attribution.
+            </p>
+
+            {% if active_section == 'delete' and section_error %}
+              <div class="notification is-danger is-light" role="alert">{{ section_error }}</div>
+            {% endif %}
+
+            <form method="post" action="{{ url_for('auth.delete_account') }}" novalidate>
+              {{ csrf_field() }}
+
+              <div class="field">
+                <label class="checkbox" for="confirm-delete-account">
+                  <input
+                    id="confirm-delete-account"
+                    type="checkbox"
+                    name="confirm_delete"
+                    value="yes"
+                  >
+                  I understand this permanently deletes my account and personal records.
+                </label>
+                {% if active_section == 'delete' %}
+                  {{ field_error(field_errors, 'confirm_delete', 'confirm-delete-error') }}
+                {% endif %}
+              </div>
+
+              <div class="field">
+                <label class="label" for="delete-password">Confirm with current password</label>
+                <div class="control">
+                  <input
+                    id="delete-password"
+                    name="password"
+                    type="password"
+                    required
+                    autocomplete="current-password"
+                    class="input {% if active_section == 'delete' and field_errors.get('password') %}is-danger{% endif %}"
+                    {% if active_section == 'delete' and field_errors.get('password') %}aria-invalid="true" aria-describedby="delete-password-error"{% endif %}
+                  >
+                </div>
+                {% if active_section == 'delete' %}
+                  {{ field_error(field_errors, 'password', 'delete-password-error') }}
+                {% endif %}
+              </div>
+
+              <button class="button is-danger" type="submit">
+                Permanently delete account
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+{% endblock %}

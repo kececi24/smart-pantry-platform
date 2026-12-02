@@ -780,3 +780,44 @@ button:focus-visible {
     transition-duration: 0.01ms !important;
   }
 }
+
+.auth-section {
+  padding-block: 3rem;
+}
+
+.auth-card,
+.account-card {
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  box-shadow: var(--shadow-soft);
+}
+
+.danger-card {
+  border-color: rgba(241, 70, 104, 0.35);
+}
+
+.dietary-tag-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 0.6rem;
+}
+
+.tag-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.55rem;
+  background: var(--blue-50);
+}
+
+@media screen and (max-width: 640px) {
+  .account-header {
+    align-items: flex-start;
+  }
+
+  .dietary-tag-grid {
+    grid-template-columns: 1fr;
+  }
+}
