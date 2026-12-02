@@ -22,9 +22,9 @@
 - [ ] Recipes & Matching (`Recipes`, `RecipeIngredients`, `RecipeDietaryTags`)
 - [ ] Shopping & Purchases (`ShoppingLists`, `ShoppingListItems`)
 - [ ] Consumption, DietaryTags & Reporting (`ConsumptionEvents`, `ConsumptionItems`, `DietaryTags`)
-- [ ] Flask App / Infrastructure (`server.py`, `views.py`, `database.py`, `config.py`, `identifiers.py`)
+- [ ] Flask App / Infrastructure (`smart_pantry/app.py`, `smart_pantry/config.py`, `smart_pantry/core/`)
 - [ ] Frontend / Templates / Static (`templates/`, `static/`)
-- [ ] Migrations & CLI (`migrations/`, `manage.py`, `migration_runner.py`)
+- [ ] Migrations & CLI (`migrations/`, `manage.py`, `smart_pantry/core/migration_runner.py`)
 - [ ] Tests & Benchmarks (`tests/`)
 - [ ] Documentation & Repo Config (`docs/`, `.github/`, `README.md`)
 

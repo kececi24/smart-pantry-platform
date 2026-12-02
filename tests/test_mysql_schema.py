@@ -8,9 +8,9 @@ import os
 import unittest
 import uuid
 
-from config import Config
-from database import connect_from_config
-from identifiers import new_uuid7, uuid_to_db
+from smart_pantry.config import Config
+from smart_pantry.core.database import connect_from_config
+from smart_pantry.core.identifiers import new_uuid7, uuid_to_db
 
 
 @unittest.skipUnless(

@@ -8,11 +8,16 @@ import unittest
 from flask import jsonify, make_response, request
 import jwt
 
-from config import TestConfig
-from errors import ConflictError, InsufficientStockError, NotFoundError, ValidationError
-from identifiers import new_uuid7
-import security
-from server import create_app
+from smart_pantry import create_app
+from smart_pantry.config import TestConfig
+from smart_pantry.core import security
+from smart_pantry.core.errors import (
+    ConflictError,
+    InsufficientStockError,
+    NotFoundError,
+    ValidationError,
+)
+from smart_pantry.core.identifiers import new_uuid7
 
 
 def _build_test_app(users_by_id=None, **extra_config):

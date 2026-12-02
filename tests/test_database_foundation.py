@@ -1,9 +1,9 @@
 from pathlib import Path
 import unittest
 
-from migration_runner import discover_migrations, split_sql_statements
-from identifiers import new_uuid7, uuid_from_db, uuid_to_db
-from server import create_app
+from smart_pantry import create_app
+from smart_pantry.core.identifiers import new_uuid7, uuid_from_db, uuid_to_db
+from smart_pantry.core.migration_runner import discover_migrations, split_sql_statements
 
 
 ROOT = Path(__file__).resolve().parents[1]

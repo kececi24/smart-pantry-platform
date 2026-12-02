@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from datetime import datetime
 import uuid
 
-from errors import ValidationError
-from identifiers import uuid_from_db
+from smart_pantry.core.errors import ValidationError
+from smart_pantry.core.identifiers import uuid_from_db
 
 
 VALID_ROLES = ("member", "admin")

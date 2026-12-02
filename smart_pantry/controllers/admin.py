@@ -7,9 +7,9 @@ import uuid
 
 from flask import Blueprint, flash, redirect, render_template, request, url_for
 
-from account_service import AccountService
-from errors import ApplicationError, NotFoundError, ValidationError
-from security import current_user, role_required, validate_csrf
+from smart_pantry.core.errors import ApplicationError, NotFoundError, ValidationError
+from smart_pantry.core.security import current_user, role_required, validate_csrf
+from smart_pantry.services.account_service import AccountService
 
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/admin")

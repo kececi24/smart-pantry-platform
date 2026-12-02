@@ -9,16 +9,17 @@ from __future__ import annotations
 from typing import Sequence
 import uuid
 
-from database import get_db, transaction
-from errors import (
+from smart_pantry.core.database import get_db, transaction
+from smart_pantry.core.errors import (
     AuthenticationError,
     AuthorizationError,
     ConflictError,
     NotFoundError,
     ValidationError,
 )
-from identifiers import new_uuid7
-from models import (
+from smart_pantry.core.identifiers import new_uuid7
+from smart_pantry.core.security import hash_password, normalize_email, verify_password
+from smart_pantry.models.account import (
     DietaryTag,
     User,
     UserAuthRecord,
@@ -27,9 +28,8 @@ from models import (
     validate_full_name,
     validate_preferences,
 )
-from preference_repository import PreferenceRepository
-from security import hash_password, normalize_email, verify_password
-from user_repository import UserRepository
+from smart_pantry.repositories.preference_repository import PreferenceRepository
+from smart_pantry.repositories.user_repository import UserRepository
 
 
 MIN_PASSWORD_LENGTH = 8

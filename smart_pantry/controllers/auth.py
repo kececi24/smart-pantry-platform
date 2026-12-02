@@ -12,10 +12,8 @@ from flask import (
     url_for,
 )
 
-from account_service import AccountService
-from errors import ApplicationError, AuthenticationError, ValidationError
-from models import VALID_SORT_ORDERS
-from security import (
+from smart_pantry.core.errors import ApplicationError, AuthenticationError, ValidationError
+from smart_pantry.core.security import (
     clear_auth_cookie,
     create_access_token,
     current_user,
@@ -23,6 +21,8 @@ from security import (
     set_auth_cookie,
     validate_csrf,
 )
+from smart_pantry.models.account import VALID_SORT_ORDERS
+from smart_pantry.services.account_service import AccountService
 
 
 auth_bp = Blueprint("auth", __name__, url_prefix="/auth")
