@@ -1,0 +1,156 @@
+{% extends "layout.html" %}
+{% from "_form_macros.html" import csrf_field, field_error %}
+{% block title %}{{ 'Edit recipe' if recipe else 'New recipe' }}{% endblock %}
+
+{% block content %}
+<section class="section">
+  <div class="container is-max-desktop">
+    {% set is_edit = recipe is not none %}
+    <h1 class="title is-3">{{ 'Edit recipe' if is_edit else 'Create a recipe' }}</h1>
+
+    {% if form_error %}
+      <div class="notification is-danger" role="alert">{{ form_error }}</div>
+    {% endif %}
+
+    <div class="box">
+      <form method="post" action="{{ url_for('recipes.edit', recipe_id=recipe.recipe_id) if is_edit else url_for('recipes.create') }}">
+        {{ csrf_field() }}
+        <div class="field">
+          <label class="label" for="recipe-title">Title</label>
+          <input class="input" id="recipe-title" name="title" value="{{ form.title|default('', true) }}" required>
+          {{ field_error(field_errors, 'title', 'recipe-title-error') }}
+        </div>
+        <div class="columns is-variable is-4">
+          <div class="column">
+            <div class="field">
+              <label class="label" for="recipe-servings">Base servings</label>
+              <input class="input" id="recipe-servings" name="base_servings" type="number" min="1" value="{{ form.base_servings|default('', true) }}" required>
+              {{ field_error(field_errors, 'base_servings', 'recipe-servings-error') }}
+            </div>
+          </div>
+          <div class="column">
+            <div class="field">
+              <label class="label" for="recipe-prep">Preparation time (minutes, optional)</label>
+              <input class="input" id="recipe-prep" name="prep_time_in_minutes" type="number" min="1" value="{{ form.prep_time_in_minutes|default('', true) }}">
+              {{ field_error(field_errors, 'prep_time_in_minutes', 'recipe-prep-error') }}
+            </div>
+          </div>
+        </div>
+        <div class="field">
+          <label class="label" for="recipe-instructions">Instructions</label>
+          <textarea class="textarea" id="recipe-instructions" name="instructions" rows="8" placeholder="Describe the steps. Required before publishing.">{{ form.instructions|default('', true) }}</textarea>
+          {{ field_error(field_errors, 'instructions', 'recipe-instructions-error') }}
+        </div>
+        <button class="button button-primary" type="submit">Save recipe</button>
+        <a class="button is-ghost" href="{{ url_for('recipes.mine') if is_edit else url_for('recipes.index') }}">Cancel</a>
+      </form>
+    </div>
+
+    {% if is_edit %}
+      <div class="box mt-5">
+        <h2 class="title is-5">Ingredient lines</h2>
+        {% if detail and detail.ingredients %}
+          <table class="table is-fullwidth is-striped">
+            <thead><tr><th>Ingredient</th><th>Quantity</th><th>Unit</th><th>Note</th><th></th></tr></thead>
+            <tbody>
+              {% for line in detail.ingredients %}
+                <tr>
+                  <td>{{ ingredient_names.get(line.ingredient_id, line.ingredient_id) }}</td>
+                  <td>{{ line.required_quantity }}</td>
+                  <td>{{ unit_symbols.get(line.unit_id, line.unit_id) }}</td>
+                  <td>{{ line.preparation_note or '—' }}</td>
+                  <td>
+                    <form method="post" action="{{ url_for('recipes.remove_line', recipe_id=recipe.recipe_id, ingredient_id=line.ingredient_id) }}">
+                      {{ csrf_field() }}
+                      <button class="button is-small is-danger is-light" type="submit">Remove</button>
+                    </form>
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        {% else %}
+          <p class="help">Add at least one ingredient line before publishing.</p>
+        {% endif %}
+
+        <form method="post" action="{{ url_for('recipes.add_line', recipe_id=recipe.recipe_id) }}" class="mt-4">
+          {{ csrf_field() }}
+          <div class="columns is-variable is-4">
+            <div class="column">
+              <label class="label" for="line-ingredient">Ingredient</label>
+              <div class="select is-fullwidth">
+                <select id="line-ingredient" name="ingredient_id" required>
+                  {% for ingredient_id, name in ingredient_options %}
+                    <option value="{{ ingredient_id }}">{{ name }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+            </div>
+            <div class="column">
+              <label class="label" for="line-unit">Unit</label>
+              <div class="select is-fullwidth">
+                <select id="line-unit" name="unit_id" required>
+                  {% for unit_id, symbol, dimension in unit_options %}
+                    <option value="{{ unit_id }}">{{ symbol }} ({{ dimension }})</option>
+                  {% endfor %}
+                </select>
+              </div>
+            </div>
+            <div class="column">
+              <label class="label" for="line-quantity">Quantity</label>
+              <input class="input" id="line-quantity" name="required_quantity" type="number" min="0.000001" step="any" required>
+            </div>
+          </div>
+          <div class="field mt-3">
+            <label class="label" for="line-note">Preparation note (optional)</label>
+            <input class="input" id="line-note" name="preparation_note">
+          </div>
+          <button class="button is-link" type="submit">Add ingredient line</button>
+        </form>
+      </div>
+
+      <div class="box mt-5">
+        <h2 class="title is-5">Dietary tags</h2>
+        <form method="post" action="{{ url_for('recipes.update_tags', recipe_id=recipe.recipe_id) }}">
+          {{ csrf_field() }}
+          <div class="field is-grouped is-grouped-multiline">
+            {% for tag in available_tags %}
+              <label class="checkbox">
+                <input type="checkbox" name="tag_ids" value="{{ tag.tag_id }}" {% if tag.tag_id in selected_tag_ids %}checked{% endif %}>
+                {{ tag.name }}
+              </label>
+            {% endfor %}
+          </div>
+          <button class="button is-link mt-3" type="submit">Save tags</button>
+        </form>
+      </div>
+
+      <div class="box mt-5">
+        <h2 class="title is-5">Publication</h2>
+        {% if recipe.status == 'published' %}
+          <p class="help">This recipe is published and visible to everyone.</p>
+        {% elif recipe.moderation_reason %}
+          <p class="help is-danger">Moderation feedback: {{ recipe.moderation_reason }}</p>
+        {% else %}
+          <p class="help">This recipe is a private draft.</p>
+        {% endif %}
+        <div class="field is-grouped mt-3">
+          {% if recipe.status == 'published' %}
+            <form method="post" action="{{ url_for('recipes.unpublish', recipe_id=recipe.recipe_id) }}">
+              {{ csrf_field() }}<button class="button is-warning" type="submit">Unpublish</button>
+            </form>
+          {% else %}
+            <form method="post" action="{{ url_for('recipes.publish', recipe_id=recipe.recipe_id) }}">
+              {{ csrf_field() }}<button class="button button-primary" type="submit">Publish</button>
+            </form>
+          {% endif %}
+          <form method="post" action="{{ url_for('recipes.delete', recipe_id=recipe.recipe_id) }}">
+            {{ csrf_field() }}<button class="button is-danger is-light" type="submit">Delete draft</button>
+          </form>
+          <a class="button is-ghost" href="{{ url_for('recipes.detail', recipe_id=recipe.recipe_id) }}">View recipe</a>
+        </div>
+      </div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

@@ -12,6 +12,7 @@ from smart_pantry.controllers.auth import auth_bp
 from smart_pantry.controllers.ingredients import ingredients_bp
 from smart_pantry.controllers.main import home_page
 from smart_pantry.controllers.pantry import pantry_bp
+from smart_pantry.controllers.recipes import recipes_bp
 from smart_pantry.core import database, errors, security
 
 
@@ -50,4 +51,5 @@ def create_app(
     app.register_blueprint(admin_bp)
     app.register_blueprint(ingredients_bp)
     app.register_blueprint(pantry_bp)
+    app.register_blueprint(recipes_bp)
     return app
