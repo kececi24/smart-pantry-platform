@@ -1,0 +1,776 @@
+"""Raw-SQL repository for Recipes, RecipeIngredients and RecipeDietaryTags.
+
+Repositories do NOT commit or roll back; services own transaction boundaries.
+All queries use handwritten parameterized SQL with %s placeholders. Dynamic
+ORDER BY clauses come from the recipe model's sort-order allowlist only.
+"""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from datetime import date, timedelta
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Sequence
+import uuid
+
+from smart_pantry.core.errors import ConflictError, NotFoundError, ValidationError
+from smart_pantry.core.identifiers import uuid_to_db
+from smart_pantry.models.account import DietaryTag, coerce_uuid
+from smart_pantry.models.recipe import (
+    QUANTITY_QUANTUM,
+    VALID_RECIPE_SORT_ORDERS,
+    Recipe,
+    RecipeDetail,
+    RecipeDietaryTag,
+    RecipeIngredient,
+    RecipeMatch,
+    RecipeMatchLine,
+    RecipeShortage,
+)
+
+
+_RECIPE_COLUMNS = """
+    r.recipe_id, r.author_id, r.title, r.instructions, r.base_servings,
+    r.prep_time_in_minutes, r.status, r.moderation_reason, r.created_at, r.updated_at
+"""
+
+_SORT_SQL = {
+    "title": "r.title ASC, r.recipe_id ASC",
+    "prep_time": "r.prep_time_in_minutes ASC, r.title ASC, r.recipe_id ASC",
+    "expiry": "r.updated_at DESC, r.recipe_id DESC",
+    "recent": "r.created_at DESC, r.recipe_id DESC",
+}
+
+# Pantry stock within the member's expiry-alert window counts as soon expiring.
+_FIFO_STOCK_SQL = """
+    SELECT pi.ingredient_id, u.measurement_type,
+           pi.remaining_quantity * u.base_multiplier AS lot_base,
+           SUM(pi.remaining_quantity * u.base_multiplier) OVER (
+               PARTITION BY pi.ingredient_id, u.measurement_type
+               ORDER BY pi.created_at, pi.pantry_item_id
+               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+           ) AS prior_base,
+           (pi.expiration_date IS NOT NULL AND pi.expiration_date <= %s) AS expires_soon
+    FROM PantryItems pi
+    JOIN Units u ON u.unit_id = pi.unit_id
+    WHERE pi.user_id = %s
+      AND pi.remaining_quantity > 0
+      AND (pi.expiration_date IS NULL OR pi.expiration_date >= CURDATE())
+"""
+
+_USABLE_STOCK_SQL = """
+    SELECT pi.ingredient_id, u.measurement_type,
+           SUM(pi.remaining_quantity * u.base_multiplier) AS available_base
+    FROM PantryItems pi
+    JOIN Units u ON u.unit_id = pi.unit_id
+    WHERE pi.user_id = %s
+      AND pi.remaining_quantity > 0
+      AND (pi.expiration_date IS NULL OR pi.expiration_date >= CURDATE())
+    GROUP BY pi.ingredient_id, u.measurement_type
+"""
+
+
+def _has_error_code(exc: Exception, code: int) -> bool:
+    return bool(getattr(exc, "args", None) and exc.args[0] == code)
+
+
+def _decimal(value: object) -> Decimal:
+    return Decimal(str(value)).quantize(QUANTITY_QUANTUM, rounding=ROUND_HALF_UP)
+
+
+def _in_default_unit(base_quantity: object, base_multiplier: object) -> Decimal:
+    """Convert a base-unit amount into the ingredient's default unit (§5 mapping)."""
+    multiplier = Decimal(str(base_multiplier))
+    return (Decimal(str(base_quantity)) / multiplier).quantize(
+        QUANTITY_QUANTUM, rounding=ROUND_HALF_UP
+    )
+
+
+def _row_to_recipe(row: dict) -> Recipe:
+    prep_time = row.get("prep_time_in_minutes")
+    return Recipe(
+        recipe_id=int(row["recipe_id"]),
+        author_id=coerce_uuid(bytes(row["author_id"])),
+        title=str(row["title"]),
+        instructions=row.get("instructions"),
+        base_servings=int(row["base_servings"]),
+        prep_time_in_minutes=int(prep_time) if prep_time is not None else None,
+        status=str(row["status"]),
+        moderation_reason=row.get("moderation_reason"),
+        created_at=row.get("created_at"),
+        updated_at=row.get("updated_at"),
+    )
+
+
+def _row_to_ingredient(row: dict) -> RecipeIngredient:
+    note = row.get("preparation_note")
+    return RecipeIngredient(
+        recipe_id=int(row["recipe_id"]),
+        ingredient_id=int(row["ingredient_id"]),
+        unit_id=int(row["unit_id"]),
+        required_quantity=_decimal(row["required_quantity"]),
+        preparation_note=str(note) if note is not None else None,
+    )
+
+
+def _tag_union(tag_ids: Sequence[int]) -> str:
+    """Derived table of requested tags; values stay parameterized."""
+    return " UNION ALL ".join("SELECT %s AS tag_id" for _ in tag_ids)
+
+
+def _dietary_predicate(alias: str) -> str:
+    """Require every requested tag using nested NOT EXISTS (Q-02/Q-03)."""
+    return f"""
+        NOT EXISTS (
+            SELECT 1 FROM requested_tags rt
+            WHERE NOT EXISTS (
+                SELECT 1 FROM RecipeDietaryTags rdt
+                WHERE rdt.recipe_id = {alias}.recipe_id AND rdt.tag_id = rt.tag_id
+            )
+        )
+    """
+
+
+def _like_pattern(title: str) -> str:
+    escaped = title.strip().replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    return f"%{escaped}%"
+
+
+class RecipeRepository:
+    """Handwritten parameterized SQL access for recipe content and matching."""
+
+    # ---------- Recipe header CRUD ----------
+
+    @staticmethod
+    def get_by_id(connection, recipe_id: int) -> Recipe | None:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT {_RECIPE_COLUMNS} FROM Recipes r WHERE r.recipe_id = %s LIMIT 1",
+                (recipe_id,),
+            )
+            row = cursor.fetchone()
+        return _row_to_recipe(row) if row else None
+
+    @staticmethod
+    def get_detail(connection, recipe_id: int) -> RecipeDetail | None:
+        recipe = RecipeRepository.get_by_id(connection, recipe_id)
+        if recipe is None:
+            return None
+        return RecipeDetail(
+            recipe=recipe,
+            ingredients=RecipeRepository.list_ingredients(connection, recipe_id),
+            dietary_tags=tuple(
+                DietaryTag(tag_id=int(row["tag_id"]), name=str(row["name"]))
+                for row in RecipeRepository._tag_rows(connection, recipe_id)
+            ),
+        )
+
+    @staticmethod
+    def _tag_rows(connection, recipe_id: int) -> list[dict]:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """SELECT dt.tag_id, dt.name
+                   FROM RecipeDietaryTags rdt
+                   JOIN DietaryTags dt ON dt.tag_id = rdt.tag_id
+                   WHERE rdt.recipe_id = %s ORDER BY dt.name ASC""",
+                (recipe_id,),
+            )
+            return cursor.fetchall()
+
+    @staticmethod
+    def list_by_author(
+        connection,
+        author_id: uuid.UUID,
+        *,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[Recipe], int]:
+        raw_id = uuid_to_db(author_id)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT COUNT(*) AS total FROM Recipes WHERE author_id = %s",
+                (raw_id,),
+            )
+            total = int(cursor.fetchone()["total"])
+            cursor.execute(
+                f"""SELECT {_RECIPE_COLUMNS} FROM Recipes r
+                    WHERE r.author_id = %s
+                    ORDER BY r.updated_at DESC, r.recipe_id DESC
+                    LIMIT %s OFFSET %s""",
+                (raw_id, limit, offset),
+            )
+            rows = cursor.fetchall()
+        return [_row_to_recipe(row) for row in rows], total
+
+    @staticmethod
+    def create(
+        connection,
+        *,
+        author_id: uuid.UUID,
+        title: str,
+        instructions: str | None,
+        base_servings: int,
+        prep_time_in_minutes: int | None,
+        status: str = "draft",
+    ) -> Recipe:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """INSERT INTO Recipes
+                   (author_id, title, instructions, base_servings, prep_time_in_minutes, status)
+                   VALUES (%s, %s, %s, %s, %s, %s)""",
+                (
+                    uuid_to_db(author_id),
+                    title,
+                    instructions,
+                    base_servings,
+                    prep_time_in_minutes,
+                    status,
+                ),
+            )
+            recipe_id = int(cursor.lastrowid)
+        recipe = RecipeRepository.get_by_id(connection, recipe_id)
+        assert recipe is not None
+        return recipe
+
+    @staticmethod
+    def update(
+        connection,
+        recipe_id: int,
+        *,
+        title: str,
+        instructions: str | None,
+        base_servings: int,
+        prep_time_in_minutes: int | None,
+    ) -> Recipe:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """UPDATE Recipes SET title = %s, instructions = %s,
+                       base_servings = %s, prep_time_in_minutes = %s
+                   WHERE recipe_id = %s""",
+                (title, instructions, base_servings, prep_time_in_minutes, recipe_id),
+            )
+            affected = cursor.rowcount
+        if affected == 0 and RecipeRepository.get_by_id(connection, recipe_id) is None:
+            raise NotFoundError(f"Recipe {recipe_id} does not exist.")
+        recipe = RecipeRepository.get_by_id(connection, recipe_id)
+        assert recipe is not None
+        return recipe
+
+    @staticmethod
+    def set_status(
+        connection,
+        recipe_id: int,
+        *,
+        status: str,
+        moderation_reason: str | None = None,
+    ) -> Recipe:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE Recipes SET status = %s, moderation_reason = %s WHERE recipe_id = %s",
+                (status, moderation_reason, recipe_id),
+            )
+            affected = cursor.rowcount
+        if affected == 0 and RecipeRepository.get_by_id(connection, recipe_id) is None:
+            raise NotFoundError(f"Recipe {recipe_id} does not exist.")
+        recipe = RecipeRepository.get_by_id(connection, recipe_id)
+        assert recipe is not None
+        return recipe
+
+    @staticmethod
+    def delete(connection, recipe_id: int) -> bool:
+        with connection.cursor() as cursor:
+            cursor.execute("DELETE FROM Recipes WHERE recipe_id = %s", (recipe_id,))
+            return cursor.rowcount > 0
+
+    # ---------- Ingredient lines ----------
+
+    @staticmethod
+    def list_ingredients(connection, recipe_id: int) -> tuple[RecipeIngredient, ...]:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """SELECT recipe_id, ingredient_id, unit_id, required_quantity, preparation_note
+                   FROM RecipeIngredients WHERE recipe_id = %s
+                   ORDER BY ingredient_id ASC""",
+                (recipe_id,),
+            )
+            rows = cursor.fetchall()
+        return tuple(_row_to_ingredient(row) for row in rows)
+
+    @staticmethod
+    def count_lines(connection, recipe_id: int) -> int:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT COUNT(*) AS total FROM RecipeIngredients WHERE recipe_id = %s",
+                (recipe_id,),
+            )
+            return int(cursor.fetchone()["total"])
+
+    @staticmethod
+    def add_ingredient(connection, line: RecipeIngredient) -> RecipeIngredient:
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """INSERT INTO RecipeIngredients
+                       (recipe_id, ingredient_id, unit_id, required_quantity, preparation_note)
+                       VALUES (%s, %s, %s, %s, %s)""",
+                    (
+                        line.recipe_id,
+                        line.ingredient_id,
+                        line.unit_id,
+                        line.required_quantity,
+                        line.preparation_note,
+                    ),
+                )
+        except Exception as exc:
+            if _has_error_code(exc, 1062):
+                raise ConflictError(
+                    "This ingredient is already in the recipe."
+                ) from exc
+            if _has_error_code(exc, 1452):
+                raise ValidationError(
+                    "The ingredient or unit does not exist.",
+                    field_errors={"ingredient_id": "Select a valid ingredient and unit."},
+                ) from exc
+            raise
+        return line
+
+    @staticmethod
+    def update_ingredient(
+        connection,
+        recipe_id: int,
+        ingredient_id: int,
+        *,
+        unit_id: int,
+        required_quantity: Decimal,
+        preparation_note: str | None,
+    ) -> RecipeIngredient:
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """UPDATE RecipeIngredients
+                       SET unit_id = %s, required_quantity = %s, preparation_note = %s
+                       WHERE recipe_id = %s AND ingredient_id = %s""",
+                    (
+                        unit_id,
+                        required_quantity,
+                        preparation_note,
+                        recipe_id,
+                        ingredient_id,
+                    ),
+                )
+                affected = cursor.rowcount
+        except Exception as exc:
+            if _has_error_code(exc, 1452):
+                raise ValidationError(
+                    "The selected unit does not exist.",
+                    field_errors={"unit_id": "Select a valid unit."},
+                ) from exc
+            raise
+        if affected == 0:
+            raise NotFoundError("That recipe line does not exist.")
+        return RecipeIngredient(
+            recipe_id=recipe_id,
+            ingredient_id=ingredient_id,
+            unit_id=unit_id,
+            required_quantity=required_quantity,
+            preparation_note=preparation_note,
+        )
+
+    @staticmethod
+    def remove_ingredient(connection, recipe_id: int, ingredient_id: int) -> bool:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM RecipeIngredients WHERE recipe_id = %s AND ingredient_id = %s",
+                (recipe_id, ingredient_id),
+            )
+            return cursor.rowcount > 0
+
+    @staticmethod
+    def ingredient_unit_is_compatible(
+        connection, ingredient_id: int, unit_id: int
+    ) -> bool:
+        """Check that a line's unit shares the ingredient's default-unit dimension."""
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """SELECT 1 FROM Ingredients i
+                   JOIN Units du ON du.unit_id = i.default_unit_id
+                   JOIN Units u ON u.unit_id = %s
+                   WHERE i.ingredient_id = %s AND u.measurement_type = du.measurement_type
+                   LIMIT 1""",
+                (unit_id, ingredient_id),
+            )
+            return cursor.fetchone() is not None
+
+    # ---------- Dietary tag assignments ----------
+
+    @staticmethod
+    def list_tag_ids(connection, recipe_id: int) -> tuple[int, ...]:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT tag_id FROM RecipeDietaryTags WHERE recipe_id = %s ORDER BY tag_id ASC",
+                (recipe_id,),
+            )
+            rows = cursor.fetchall()
+        return tuple(int(row["tag_id"]) for row in rows)
+
+    @staticmethod
+    def replace_tags(
+        connection, recipe_id: int, tag_ids: Sequence[int]
+    ) -> tuple[int, ...]:
+        """Replace all recipe tag assignments inside the caller's transaction."""
+        unique_ids = sorted({int(tag_id) for tag_id in tag_ids})
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "DELETE FROM RecipeDietaryTags WHERE recipe_id = %s",
+                    (recipe_id,),
+                )
+                if unique_ids:
+                    cursor.executemany(
+                        "INSERT INTO RecipeDietaryTags (recipe_id, tag_id) VALUES (%s, %s)",
+                        [(recipe_id, tag_id) for tag_id in unique_ids],
+                    )
+        except Exception as exc:
+            if _has_error_code(exc, 1452):
+                raise ValidationError(
+                    "One or more selected dietary tags do not exist.",
+                    field_errors={"tag_ids": "Contains an unknown dietary tag."},
+                ) from exc
+            raise
+        return tuple(unique_ids)
+
+    # ---------- Q-02: visible recipe search ----------
+
+    @staticmethod
+    def search(
+        connection,
+        viewer_id: uuid.UUID | None,
+        *,
+        title: str | None = None,
+        max_prep_time: int | None = None,
+        required_tag_ids: Sequence[int] = (),
+        sort_order: str = "title",
+        limit: int,
+        offset: int,
+    ) -> tuple[list[Recipe], int]:
+        if sort_order not in VALID_RECIPE_SORT_ORDERS:
+            raise ValueError("Unsupported recipe sort order.")
+
+        raw_viewer = uuid_to_db(viewer_id) if viewer_id is not None else None
+        conditions = ["(r.status = 'published' OR r.author_id = %s)"]
+        params: list[object] = [raw_viewer]
+
+        if title:
+            conditions.append("r.title LIKE %s ESCAPE '!'")
+            params.append(_like_pattern(title))
+        if max_prep_time is not None:
+            conditions.append(
+                "r.prep_time_in_minutes IS NOT NULL AND r.prep_time_in_minutes <= %s"
+            )
+            params.append(max_prep_time)
+        if required_tag_ids:
+            conditions.append(
+                f"""NOT EXISTS (
+                    SELECT 1 FROM ({_tag_union(required_tag_ids)}) rt
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM RecipeDietaryTags rdt
+                        WHERE rdt.recipe_id = r.recipe_id AND rdt.tag_id = rt.tag_id
+                    )
+                )"""
+            )
+            params.extend(int(tag_id) for tag_id in required_tag_ids)
+
+        where_sql = " AND ".join(conditions)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT COUNT(*) AS total FROM Recipes r WHERE {where_sql}",
+                tuple(params),
+            )
+            total = int(cursor.fetchone()["total"])
+            cursor.execute(
+                f"""SELECT {_RECIPE_COLUMNS} FROM Recipes r
+                    WHERE {where_sql}
+                    ORDER BY {_SORT_SQL[sort_order]}
+                    LIMIT %s OFFSET %s""",
+                (*params, limit, offset),
+            )
+            rows = cursor.fetchall()
+        return [_row_to_recipe(row) for row in rows], total
+
+    # ---------- Q-03: pantry matching and expiry ranking ----------
+
+    @staticmethod
+    def match_pantry(
+        connection,
+        *,
+        user_id: uuid.UUID,
+        servings: int,
+        expiry_alert_days: int,
+        required_tag_ids: Sequence[int] = (),
+        only_recipe_id: int | None = None,
+        limit: int,
+        offset: int,
+    ) -> list[RecipeMatch]:
+        raw_user = uuid_to_db(user_id)
+        cutoff = date.today() + timedelta(days=expiry_alert_days)
+        params: list[object] = []
+
+        cte_parts: list[str] = []
+        if required_tag_ids:
+            cte_parts.append(f"requested_tags AS ({_tag_union(required_tag_ids)})")
+            params.extend(int(tag_id) for tag_id in required_tag_ids)
+            dietary_filter = _dietary_predicate("e")
+        else:
+            dietary_filter = "TRUE"
+
+        cte_parts.extend(
+            [
+                """
+                visible AS (
+                    SELECT r.recipe_id, r.author_id, r.title, r.instructions,
+                           r.base_servings, r.prep_time_in_minutes, r.status,
+                           r.moderation_reason, r.created_at, r.updated_at
+                    FROM Recipes r
+                    WHERE r.status = 'published' OR r.author_id = %s
+                )""",
+                f"""
+                eligible AS (
+                    SELECT e.* FROM visible e WHERE {dietary_filter}
+                    {f"AND e.recipe_id = %s" if only_recipe_id is not None else ""}
+                )""",
+                """
+                scaled AS (
+                    SELECT e.recipe_id, ri.ingredient_id,
+                           ri.unit_id AS required_unit_id,
+                           ri.required_quantity * %s / e.base_servings AS required_base,
+                           u.measurement_type
+                    FROM eligible e
+                    JOIN RecipeIngredients ri ON ri.recipe_id = e.recipe_id
+                    JOIN Units u ON u.unit_id = ri.unit_id
+                )""",
+                f"stock AS ({_USABLE_STOCK_SQL})",
+                f"fifo AS ({_FIFO_STOCK_SQL})",
+                """
+                line_state AS (
+                    SELECT s.recipe_id, s.ingredient_id, s.required_unit_id,
+                           s.required_base,
+                           COALESCE(st.available_base, 0) AS available_base,
+                           GREATEST(s.required_base - COALESCE(st.available_base, 0), 0)
+                               AS shortage_base,
+                           COALESCE(SUM(
+                               CASE WHEN f.expires_soon THEN
+                                   GREATEST(
+                                       LEAST(s.required_base - COALESCE(f.prior_base, 0),
+                                             f.lot_base), 0)
+                               ELSE 0 END
+                           ), 0) AS expiring_used_base
+                    FROM scaled s
+                    LEFT JOIN stock st ON st.ingredient_id = s.ingredient_id
+                        AND st.measurement_type = s.measurement_type
+                    LEFT JOIN fifo f ON f.ingredient_id = s.ingredient_id
+                        AND f.measurement_type = s.measurement_type
+                    GROUP BY s.recipe_id, s.ingredient_id, s.required_unit_id,
+                             s.required_base
+                )""",
+                """
+                recipe_state AS (
+                    SELECT recipe_id,
+                           SUM(shortage_base) AS total_shortage_base,
+                           SUM(CASE WHEN shortage_base > 0 THEN 1 ELSE 0 END)
+                               AS shortage_line_count,
+                           SUM(CASE WHEN expiring_used_base > 0 THEN 1 ELSE 0 END)
+                               AS expiring_line_count
+                    FROM line_state GROUP BY recipe_id
+                )""",
+            ]
+        )
+        params.append(raw_viewer)
+        if only_recipe_id is not None:
+            params.append(only_recipe_id)
+        params.extend([servings, raw_user, cutoff, raw_user, limit, offset])
+
+        sql = f"""
+            WITH {', '.join(cte_parts)}
+            SELECT e.recipe_id, e.author_id, e.title, e.instructions,
+                   e.base_servings, e.prep_time_in_minutes, e.status,
+                   e.moderation_reason, e.created_at, e.updated_at,
+                   rs.shortage_line_count, rs.expiring_line_count,
+                   ls.ingredient_id, i.name AS ingredient_name,
+                   du.unit_id AS default_unit_id, du.symbol AS default_symbol,
+                   du.base_multiplier AS default_multiplier,
+                   ls.required_base, ls.available_base, ls.shortage_base,
+                   ls.expiring_used_base
+            FROM recipe_state rs
+            JOIN eligible e ON e.recipe_id = rs.recipe_id
+            JOIN line_state ls ON ls.recipe_id = rs.recipe_id
+            JOIN Ingredients i ON i.ingredient_id = ls.ingredient_id
+            JOIN Units du ON du.unit_id = i.default_unit_id
+            ORDER BY (rs.total_shortage_base = 0) DESC,
+                     rs.shortage_line_count ASC,
+                     rs.expiring_line_count DESC,
+                     e.prep_time_in_minutes ASC,
+                     e.title ASC, e.recipe_id ASC, ls.ingredient_id ASC
+            LIMIT %s OFFSET %s
+        """
+        with connection.cursor() as cursor:
+            cursor.execute(sql, tuple(params))
+            rows = cursor.fetchall()
+
+        matches: "OrderedDict[int, RecipeMatch]" = OrderedDict()
+        for row in rows:
+            recipe_id = int(row["recipe_id"])
+            if recipe_id not in matches:
+                recipe_row = {
+                    key: row[key]
+                    for key in (
+                        "recipe_id", "author_id", "title", "instructions",
+                        "base_servings", "prep_time_in_minutes", "status",
+                        "moderation_reason", "created_at", "updated_at",
+                    )
+                }
+                matches[recipe_id] = RecipeMatch(
+                    recipe=_row_to_recipe(recipe_row),
+                    full_match=int(row["shortage_line_count"]) == 0,
+                    shortage_line_count=int(row["shortage_line_count"]),
+                    expiring_line_count=int(row["expiring_line_count"]),
+                    lines=(),
+                )
+            multiplier = row["default_multiplier"]
+            line = RecipeMatchLine(
+                ingredient_id=int(row["ingredient_id"]),
+                ingredient_name=str(row["ingredient_name"]),
+                required_quantity=_in_default_unit(row["required_base"], multiplier),
+                unit_id=int(row["default_unit_id"]),
+                unit_symbol=str(row["default_symbol"]),
+                available_quantity=_in_default_unit(row["available_base"], multiplier),
+                shortage_quantity=_in_default_unit(row["shortage_base"], multiplier),
+                uses_expiring_stock=Decimal(str(row["expiring_used_base"])) > 0,
+            )
+            current = matches[recipe_id]
+            matches[recipe_id] = RecipeMatch(
+                recipe=current.recipe,
+                full_match=current.full_match,
+                shortage_line_count=current.shortage_line_count,
+                expiring_line_count=current.expiring_line_count,
+                lines=current.lines + (line,),
+            )
+        return list(matches.values())
+
+    # ---------- Q-04: missing items for selected servings ----------
+
+    @staticmethod
+    def missing_items(
+        connection,
+        *,
+        recipe_id: int,
+        servings: int,
+        user_id: uuid.UUID,
+        list_id: int | None = None,
+    ) -> list[RecipeShortage]:
+        sql = f"""
+            WITH scaled AS (
+                SELECT ri.ingredient_id,
+                       ri.required_quantity * %s / r.base_servings AS required_base,
+                       u.measurement_type
+                FROM Recipes r
+                JOIN RecipeIngredients ri ON ri.recipe_id = r.recipe_id
+                JOIN Units u ON u.unit_id = ri.unit_id
+                WHERE r.recipe_id = %s
+            ),
+            stock AS ({_USABLE_STOCK_SQL})
+            SELECT i.ingredient_id, i.name AS ingredient_name,
+                   du.unit_id AS default_unit_id, du.symbol AS default_symbol,
+                   du.base_multiplier AS default_multiplier,
+                   GREATEST(s.required_base - COALESCE(st.available_base, 0), 0)
+                       AS shortage_base,
+                   sli.quantity * su.base_multiplier AS list_base
+            FROM scaled s
+            JOIN Ingredients i ON i.ingredient_id = s.ingredient_id
+            JOIN Units du ON du.unit_id = i.default_unit_id
+            LEFT JOIN stock st ON st.ingredient_id = s.ingredient_id
+                AND st.measurement_type = s.measurement_type
+            LEFT JOIN ShoppingListItems sli ON sli.list_id = %s
+                AND sli.ingredient_id = s.ingredient_id
+            LEFT JOIN Units su ON su.unit_id = sli.unit_id
+            HAVING shortage_base > 0
+            ORDER BY i.name ASC, i.ingredient_id ASC
+        """
+        with connection.cursor() as cursor:
+            cursor.execute(
+                sql,
+                (servings, recipe_id, uuid_to_db(user_id), list_id),
+            )
+            rows = cursor.fetchall()
+
+        shortages: list[RecipeShortage] = []
+        for row in rows:
+            multiplier = row["default_multiplier"]
+            list_base = row.get("list_base")
+            shortages.append(
+                RecipeShortage(
+                    ingredient_id=int(row["ingredient_id"]),
+                    ingredient_name=str(row["ingredient_name"]),
+                    quantity=_in_default_unit(row["shortage_base"], multiplier),
+                    unit_id=int(row["default_unit_id"]),
+                    unit_symbol=str(row["default_symbol"]),
+                    list_quantity=(
+                        _in_default_unit(list_base, multiplier)
+                        if list_base is not None
+                        else None
+                    ),
+                )
+            )
+        return shortages
+
+    @staticmethod
+    def list_ingredient_options(connection) -> tuple[tuple[int, str], ...]:
+        """Return (ingredient_id, name) pairs for recipe-line forms."""
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT ingredient_id, name FROM Ingredients ORDER BY name ASC"
+            )
+            rows = cursor.fetchall()
+        return tuple((int(row["ingredient_id"]), str(row["name"])) for row in rows)
+
+    @staticmethod
+    def list_unit_options(connection) -> tuple[tuple[int, str, str], ...]:
+        """Return (unit_id, symbol, measurement_type) triples for recipe-line forms."""
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """SELECT unit_id, symbol, measurement_type FROM Units
+                   ORDER BY measurement_type ASC, symbol ASC"""
+            )
+            rows = cursor.fetchall()
+        return tuple(
+            (
+                int(row["unit_id"]),
+                str(row["symbol"]),
+                str(row["measurement_type"]),
+            )
+            for row in rows
+        )
+
+    @staticmethod
+    def shopping_list_is_owned(
+        connection, list_id: int, user_id: uuid.UUID
+    ) -> bool:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT 1 FROM ShoppingLists WHERE list_id = %s AND user_id = %s LIMIT 1",
+                (list_id, uuid_to_db(user_id)),
+            )
+            return cursor.fetchone() is not None
+
+    @staticmethod
+    def recipe_tag_ids(connection, recipe_id: int) -> tuple[RecipeDietaryTag, ...]:
+        """Return junction rows for the recipe (useful for match/report views)."""
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT recipe_id, tag_id FROM RecipeDietaryTags WHERE recipe_id = %s ORDER BY tag_id ASC",
+                (recipe_id,),
+            )
+            rows = cursor.fetchall()
+        return tuple(
+            RecipeDietaryTag(recipe_id=int(row["recipe_id"]), tag_id=int(row["tag_id"]))
+            for row in rows
+        )

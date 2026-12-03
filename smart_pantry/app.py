@@ -10,6 +10,7 @@ from smart_pantry.config import Config
 from smart_pantry.controllers.admin import admin_bp
 from smart_pantry.controllers.auth import auth_bp
 from smart_pantry.controllers.main import home_page
+from smart_pantry.controllers.recipes import recipes_bp
 from smart_pantry.core import database, errors, security
 
 
@@ -36,4 +37,5 @@ def create_app(config_object=None, *, user_loader=None):
     app.add_url_rule("/", endpoint="home_page", view_func=home_page)
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
+    app.register_blueprint(recipes_bp)
     return app

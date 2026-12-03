@@ -1,0 +1,350 @@
+"""Validation, service-unit and live MySQL tests for the recipe module (Steps 2–3).
+
+Offline tests always run. Live tests run with RUN_MYSQL_TESTS=1 and exercise the
+handwritten SQL in recipe_repository.py against a migrated MySQL database.
+"""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from decimal import Decimal
+import os
+import unittest
+from unittest.mock import ANY, patch
+import uuid
+
+from smart_pantry.config import Config
+from smart_pantry.core.database import connect_from_config
+from smart_pantry.core.errors import (
+    AuthorizationError,
+    ConflictError,
+    ValidationError,
+)
+from smart_pantry.core.identifiers import new_uuid7
+from smart_pantry.core.security import hash_password, normalize_email
+from smart_pantry.models.account import DietaryTag, UserPreference
+from smart_pantry.models.recipe import (
+    Recipe,
+    RecipeDetail,
+    validate_instructions,
+    validate_moderation_reason,
+    validate_pagination,
+    validate_prep_time,
+    validate_preparation_note,
+    validate_quantity,
+    validate_servings,
+    validate_sort_order,
+    validate_tag_ids,
+    validate_title,
+)
+from smart_pantry.repositories.preference_repository import PreferenceRepository
+from smart_pantry.repositories.recipe_repository import RecipeRepository
+from smart_pantry.repositories.user_repository import UserRepository
+from smart_pantry.services.recipe_service import RecipeService
+
+
+class _FakeConnection:
+    def __init__(self) -> None:
+        self.committed = 0
+        self.rolled_back = 0
+
+    def commit(self) -> None:
+        self.committed += 1
+
+    def rollback(self) -> None:
+        self.rolled_back += 1
+
+
+def _recipe(*, author_id: uuid.UUID, status: str = "draft") -> Recipe:
+    return Recipe(
+        recipe_id=7,
+        author_id=author_id,
+        title="Soup",
+        instructions="Cook it.",
+        base_servings=2,
+        prep_time_in_minutes=None,
+        status=status,
+    )
+
+
+class RecipeValidationTests(unittest.TestCase):
+    def test_title_and_instructions(self):
+        self.assertEqual(validate_title("  Tomato Soup  "), "Tomato Soup")
+        for bad in ["", "   ", "x" * 161]:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValidationError):
+                    validate_title(bad)
+        self.assertIsNone(validate_instructions("  "))
+        self.assertEqual(validate_instructions("  Cook  "), "Cook")
+
+    def test_servings_prep_time_and_pagination(self):
+        self.assertEqual(validate_servings(4), 4)
+        for bad in [0, -1, True, "4", 65_536]:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValidationError):
+                    validate_servings(bad)
+        self.assertIsNone(validate_prep_time(""))
+        self.assertEqual(validate_prep_time(12), 12)
+        with self.assertRaises(ValidationError):
+            validate_prep_time(-2)
+        self.assertEqual(validate_pagination(20, 0), (20, 0))
+        with self.assertRaises(ValidationError):
+            validate_pagination(101, 0)
+        with self.assertRaises(ValidationError):
+            validate_pagination(20, -1)
+
+    def test_quantity_note_tags_sort_and_reason(self):
+        self.assertEqual(validate_quantity("250.1234567"), Decimal("250.123457"))
+        for bad in ["0", "-1", "abc", None, True, "100000000"]:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValidationError):
+                    validate_quantity(bad)
+        self.assertEqual(validate_preparation_note("  chopped  "), "chopped")
+        self.assertEqual(validate_tag_ids([3, 1, 3, 2]), (1, 2, 3))
+        with self.assertRaises(ValidationError):
+            validate_tag_ids([1, 0])
+        self.assertEqual(validate_sort_order(None), "title")
+        with self.assertRaises(ValidationError):
+            validate_sort_order("DROP TABLE Recipes")
+        self.assertEqual(validate_moderation_reason("  Needs sources  "), "Needs sources")
+        with self.assertRaises(ValidationError):
+            validate_moderation_reason("   ")
+
+
+class RecipeServiceUnitTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.author = new_uuid7()
+        self.conn = _FakeConnection()
+
+    def test_publish_requires_instructions_and_a_line(self):
+        recipe = _recipe(author_id=self.author)
+        with patch.object(RecipeRepository, "get_by_id", return_value=recipe), patch.object(
+            RecipeRepository, "count_lines", return_value=0
+        ):
+            with self.assertRaises(ValidationError):
+                RecipeService.publish_recipe(self.author, 7, connection=self.conn)
+        self.assertEqual(self.conn.rolled_back, 1)
+        self.assertEqual(self.conn.committed, 0)
+
+        no_instructions = Recipe(
+            recipe_id=7,
+            author_id=self.author,
+            title="Soup",
+            instructions=None,
+            base_servings=2,
+            prep_time_in_minutes=None,
+            status="draft",
+        )
+        with patch.object(RecipeRepository, "get_by_id", return_value=no_instructions):
+            with self.assertRaises(ValidationError):
+                RecipeService.publish_recipe(self.author, 7, connection=self.conn)
+
+    def test_publish_sets_status_and_clears_moderation_reason(self):
+        with patch.object(
+            RecipeRepository, "get_by_id", return_value=_recipe(author_id=self.author)
+        ), patch.object(RecipeRepository, "count_lines", return_value=2), patch.object(
+            RecipeRepository, "set_status", return_value=_recipe(author_id=self.author, status="published")
+        ) as set_status:
+            RecipeService.publish_recipe(self.author, 7, connection=self.conn)
+        set_status.assert_called_once_with(
+            ANY,
+            7,
+            status="published",
+            moderation_reason=None,
+        )
+        self.assertEqual(self.conn.committed, 1)
+
+    def test_owner_only_and_no_deletion_of_published_recipes(self):
+        other = _recipe(author_id=new_uuid7())
+        with patch.object(RecipeRepository, "get_by_id", return_value=other):
+            with self.assertRaises(AuthorizationError):
+                RecipeService.update_recipe(
+                    self.author,
+                    7,
+                    title="Soup",
+                    base_servings=2,
+                    connection=self.conn,
+                )
+        self.assertEqual(self.conn.rolled_back, 1)
+
+        own = _recipe(author_id=self.author, status="published")
+        with patch.object(RecipeRepository, "get_by_id", return_value=own):
+            with self.assertRaises(ConflictError):
+                RecipeService.delete_recipe(self.author, 7, connection=self.conn)
+        self.assertEqual(self.conn.rolled_back, 2)
+
+    def test_add_ingredient_rejects_incompatible_unit(self):
+        with patch.object(
+            RecipeRepository, "get_by_id", return_value=_recipe(author_id=self.author)
+        ), patch.object(
+            RecipeRepository, "ingredient_unit_is_compatible", return_value=False
+        ):
+            with self.assertRaises(ValidationError):
+                RecipeService.add_ingredient(
+                    self.author,
+                    7,
+                    ingredient_id=14,
+                    unit_id=5,
+                    required_quantity="250",
+                    connection=self.conn,
+                )
+        self.assertEqual(self.conn.rolled_back, 1)
+        self.assertEqual(self.conn.committed, 0)
+
+    def test_search_uses_member_tags_and_allowlisted_sort(self):
+        preferences = UserPreference(
+            user_id=self.author,
+            expiry_alert_days=7,
+            preferred_sort_order="title",
+            dietary_tags=(DietaryTag(tag_id=1, name="Vegan"),),
+        )
+
+        with patch.object(
+            PreferenceRepository, "get_for_user", return_value=preferences
+        ), patch.object(RecipeRepository, "search", return_value=([], 0)) as search:
+            RecipeService.search_recipes(
+                self.author, tag_ids=None, sort_order="title", connection=self.conn
+            )
+        self.assertEqual(search.call_args.kwargs["required_tag_ids"], (1,))
+        self.assertEqual(search.call_args.kwargs["sort_order"], "title")
+
+        with self.assertRaises(ValidationError):
+            RecipeService.search_recipes(
+                self.author, sort_order="1; DROP TABLE Recipes", connection=self.conn
+            )
+
+    def test_match_and_shortages_use_preferences_and_ownership(self):
+        preferences = UserPreference(
+            user_id=self.author,
+            expiry_alert_days=14,
+            preferred_sort_order="expiry",
+        )
+        with patch.object(
+            PreferenceRepository, "get_for_user", return_value=preferences
+        ), patch.object(RecipeRepository, "match_pantry", return_value=[]) as match:
+            RecipeService.match_pantry(
+                self.author, servings=3, connection=self.conn
+            )
+        self.assertEqual(match.call_args.kwargs["servings"], 3)
+        self.assertEqual(match.call_args.kwargs["expiry_alert_days"], 14)
+
+        detail = RecipeDetail(recipe=_recipe(author_id=self.author, status="published"))
+        with patch.object(
+            RecipeRepository, "get_detail", return_value=detail
+        ), patch.object(
+            RecipeRepository, "shopping_list_is_owned", return_value=False
+        ):
+            with self.assertRaises(AuthorizationError):
+                RecipeService.missing_items(
+                    self.author, 7, servings=2, list_id=99, connection=self.conn
+                )
+
+    def test_repository_failure_rolls_back_transaction(self):
+        with patch.object(
+            RecipeRepository, "get_by_id", return_value=_recipe(author_id=self.author)
+        ), patch.object(RecipeRepository, "count_lines", return_value=1), patch.object(
+            RecipeRepository, "set_status", side_effect=RuntimeError("simulated failure")
+        ):
+            with self.assertRaises(RuntimeError):
+                RecipeService.publish_recipe(self.author, 7, connection=self.conn)
+        self.assertEqual(self.conn.committed, 0)
+        self.assertEqual(self.conn.rolled_back, 1)
+
+
+@unittest.skipUnless(
+    os.getenv("RUN_MYSQL_TESTS") == "1",
+    "set RUN_MYSQL_TESTS=1 to run live MySQL recipe checks",
+)
+class LiveRecipeRepositoryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        config = {
+            "DB_HOST": Config.DB_HOST,
+            "DB_PORT": Config.DB_PORT,
+            "DB_NAME": Config.DB_NAME,
+            "DB_USER": Config.DB_USER,
+            "DB_PASSWORD": Config.DB_PASSWORD,
+            "DB_CONNECT_TIMEOUT": Config.DB_CONNECT_TIMEOUT,
+        }
+        self.connection = connect_from_config(config)
+        self.member = UserRepository.create_with_preferences(
+            self.connection,
+            user_id=new_uuid7(),
+            full_name="Recipe Tester",
+            normalized_email=normalize_email(f"recipe-{uuid.uuid4()}@example.test"),
+            password_hash=hash_password("StrongPass123!"),
+            role="member",
+        ).user_id
+
+    def tearDown(self) -> None:
+        with self.connection.cursor() as cursor:
+            cursor.execute("DELETE FROM PantryItems WHERE user_id = %s", (self.member,))
+            cursor.execute("DELETE FROM Recipes WHERE author_id = %s", (self.member,))
+            cursor.execute("DELETE FROM Users WHERE user_id = %s", (self.member,))
+        self.connection.rollback()
+        self.connection.close()
+
+    def test_authoring_publication_search_and_shortages(self):
+        conn = self.connection
+        created = RecipeService.create_recipe(
+            self.member,
+            title="  Tomato Soup  ",
+            base_servings=2,
+            instructions="Cook the tomatoes.",
+            prep_time_in_minutes=15,
+            connection=conn,
+        )
+        self.assertEqual(created.title, "Tomato Soup")
+        self.assertEqual(created.status, "draft")
+
+        with self.assertRaises(ValidationError):
+            RecipeService.publish_recipe(self.member, created.recipe_id, connection=conn)
+
+        RecipeService.add_ingredient(
+            self.member,
+            created.recipe_id,
+            ingredient_id=14,
+            unit_id=1,
+            required_quantity="500",
+            connection=conn,
+        )
+        RecipeService.replace_dietary_tags(
+            self.member, created.recipe_id, tag_ids=(1,), connection=conn
+        )
+        published = RecipeService.publish_recipe(
+            self.member, created.recipe_id, connection=conn
+        )
+        self.assertTrue(published.is_published)
+
+        detail = RecipeService.get_recipe(
+            created.recipe_id, viewer_id=self.member, connection=conn
+        )
+        self.assertEqual(detail.ingredients[0].ingredient_id, 14)
+        self.assertEqual(tuple(tag.tag_id for tag in detail.dietary_tags), (1,))
+
+        found, total = RecipeService.search_recipes(
+            None, tag_ids=(1,), connection=conn
+        )
+        self.assertGreaterEqual(total, 1)
+        self.assertTrue(any(r.recipe_id == created.recipe_id for r in found))
+
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                """INSERT INTO PantryItems
+                   (user_id, ingredient_id, unit_id, initial_quantity,
+                    remaining_quantity, storage_location, expiration_date)
+                   VALUES (%s, 14, 1, 1000, 1000, 'Fridge', %s)""",
+                (self.member, date.today() + timedelta(days=2)),
+            )
+        matches = RecipeService.match_pantry(self.member, servings=2, connection=conn)
+        match = next(m for m in matches if m.recipe.recipe_id == created.recipe_id)
+        self.assertTrue(match.full_match)
+
+        shortages = RecipeService.missing_items(
+            self.member, created.recipe_id, servings=6, connection=conn
+        )
+        self.assertEqual(shortages[0].ingredient_id, 14)
+        self.assertEqual(shortages[0].quantity, Decimal("500.000000"))
+
+
+if __name__ == "__main__":
+    unittest.main()
