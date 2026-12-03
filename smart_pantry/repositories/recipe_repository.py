@@ -584,7 +584,7 @@ class RecipeRepository:
                 )""",
             ]
         )
-        params.append(raw_viewer)
+        params.append(raw_user)
         if only_recipe_id is not None:
             params.append(only_recipe_id)
         params.extend([servings, raw_user, cutoff, raw_user, limit, offset])

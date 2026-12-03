@@ -20,7 +20,7 @@ from smart_pantry.core.errors import (
     ConflictError,
     ValidationError,
 )
-from smart_pantry.core.identifiers import new_uuid7
+from smart_pantry.core.identifiers import new_uuid7, uuid_to_db
 from smart_pantry.core.security import hash_password, normalize_email
 from smart_pantry.models.account import DietaryTag, UserPreference
 from smart_pantry.models.recipe import (
@@ -276,11 +276,13 @@ class LiveRecipeRepositoryTests(unittest.TestCase):
         ).user_id
 
     def tearDown(self) -> None:
-        with self.connection.cursor() as cursor:
-            cursor.execute("DELETE FROM PantryItems WHERE user_id = %s", (self.member,))
-            cursor.execute("DELETE FROM Recipes WHERE author_id = %s", (self.member,))
-            cursor.execute("DELETE FROM Users WHERE user_id = %s", (self.member,))
         self.connection.rollback()
+        raw_id = uuid_to_db(self.member)
+        with self.connection.cursor() as cursor:
+            cursor.execute("DELETE FROM PantryItems WHERE user_id = %s", (raw_id,))
+            cursor.execute("DELETE FROM Recipes WHERE author_id = %s", (raw_id,))
+            cursor.execute("DELETE FROM Users WHERE user_id = %s", (raw_id,))
+        self.connection.commit()
         self.connection.close()
 
     def test_authoring_publication_search_and_shortages(self):
@@ -333,7 +335,7 @@ class LiveRecipeRepositoryTests(unittest.TestCase):
                    (user_id, ingredient_id, unit_id, initial_quantity,
                     remaining_quantity, storage_location, expiration_date)
                    VALUES (%s, 14, 1, 1000, 1000, 'Fridge', %s)""",
-                (self.member, date.today() + timedelta(days=2)),
+                (uuid_to_db(self.member), date.today() + timedelta(days=2)),
             )
         matches = RecipeService.match_pantry(self.member, servings=2, connection=conn)
         match = next(m for m in matches if m.recipe.recipe_id == created.recipe_id)
