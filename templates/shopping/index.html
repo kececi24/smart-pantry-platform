@@ -1,0 +1,35 @@
+{% extends "layout.html" %}
+{% from "_form_macros.html" import csrf_field %}
+{% block title %}Shopping lists{% endblock %}
+{% block content %}
+<section class="section"><div class="container is-max-desktop">
+  <h1 class="title is-3">Shopping lists</h1>
+  <div class="tabs"><ul>
+    {% for value, label in [('open', 'Open'), ('archived', 'Archived')] %}
+      <li class="{{ 'is-active' if status == value }}"><a href="{{ url_for('shopping.index', status=value) }}">{{ label }}</a></li>
+    {% endfor %}
+  </ul></div>
+  {% for l in lists %}
+    <a class="box" href="{{ url_for('shopping.show', list_id=l.list_id) }}">
+      <strong>{{ l.title }}</strong><br>
+      {{ l.item_count }} items · {{ l.purchased_count }} bought · {{ l.confirmed_count }} in pantry
+    </a>
+  {% else %}
+    <div class="notification is-info is-light">No {{ status }} lists.</div>
+  {% endfor %}
+  <div class="columns mt-4">
+    <div class="column">
+      <form class="box" method="post" action="{{ url_for('shopping.create') }}">
+        {{ csrf_field() }}
+        <h2 class="title is-5">New list</h2>
+        <div class="field">
+          <label class="label" for="title">Title</label>
+          <input class="input" id="title" name="title" maxlength="120" required>
+        </div>
+        <button class="button button-primary" type="submit">Create list</button>
+      </form>
+    </div>
+    <div class="column">{% include "shopping/_recipe_form.html" %}</div>
+  </div>
+</div></section>
+{% endblock %}

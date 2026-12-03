@@ -1,0 +1,128 @@
+{% extends "layout.html" %}
+{% from "_form_macros.html" import csrf_field %}
+{% block title %}{{ shopping_list.title }}{% endblock %}
+{% macro amount(value) %}{{ '{:f}'.format(value.normalize()) }}{% endmacro %}
+{% block content %}
+{% set is_open = shopping_list.status == 'open' %}
+{% set lid = shopping_list.list_id %}
+<section class="section"><div class="container is-max-desktop">
+  <a href="{{ url_for('shopping.index') }}">← All lists</a>
+  <h1 class="title is-3 mt-2">{{ shopping_list.title }}
+    {% if not is_open %}<span class="tag">Archived</span>{% endif %}
+  </h1>
+
+  {% for item in items %}
+    <div class="box">
+      <p><strong>{{ item.ingredient_name }}</strong> — {{ amount(item.quantity) }} {{ item.unit_symbol }}
+        {% if item.state == 'confirmed' %}<span class="tag is-success is-light">In pantry</span>
+        {% elif item.state == 'purchased' %}<span class="tag is-warning is-light">Bought, not in pantry yet</span>
+        {% else %}<span class="tag is-light">To buy</span>{% endif %}
+      </p>
+      {% if is_open and item.state != 'confirmed' %}
+        {% set ids = {'list_id': lid, 'ingredient_id': item.ingredient_id} %}
+        <details class="mt-2" {{ 'open' if item.state == 'purchased' }}>
+          <summary>Put in pantry</summary>
+          <form class="mt-2" method="post" action="{{ url_for('shopping.confirm', **ids) }}">
+            {{ csrf_field() }}
+            <div class="field">
+              <label class="label" for="loc{{ item.ingredient_id }}">Storage location</label>
+              <input class="input" id="loc{{ item.ingredient_id }}" name="storage_location" maxlength="60" value="Pantry" required>
+            </div>
+            <div class="field">
+              <label class="label" for="exp{{ item.ingredient_id }}">Expiration date (leave blank if unknown)</label>
+              <input class="input" id="exp{{ item.ingredient_id }}" name="expiration_date" type="date">
+            </div>
+            <button class="button button-primary" type="submit">Confirm purchase</button>
+          </form>
+        </details>
+        <details class="mt-2">
+          <summary>Edit amount</summary>
+          <form class="mt-2" method="post" action="{{ url_for('shopping.edit_item', **ids) }}">
+            {{ csrf_field() }}
+            <div class="field">
+              <label class="label" for="q{{ item.ingredient_id }}">Quantity</label>
+              <input class="input" id="q{{ item.ingredient_id }}" name="quantity" type="number" min="0.000001" step="any" value="{{ amount(item.quantity) }}" required>
+            </div>
+            <div class="field">
+              <label class="label" for="u{{ item.ingredient_id }}">Unit</label>
+              <div class="select"><select id="u{{ item.ingredient_id }}" name="unit_id">
+                {% set type = (ingredients|selectattr('ingredient_id', 'equalto', item.ingredient_id)|first).measurement_type %}
+                {% for u in units if u.measurement_type == type %}
+                  <option value="{{ u.unit_id }}" {{ 'selected' if u.unit_id == item.unit_id }}>{{ u.symbol }}</option>
+                {% endfor %}
+              </select></div>
+            </div>
+            <button class="button" type="submit">Save</button>
+          </form>
+        </details>
+        <div class="buttons are-small mt-3">
+          <form method="post" action="{{ url_for('shopping.mark_item', **ids) }}">
+            {{ csrf_field() }}
+            <input type="hidden" name="is_purchased" value="{{ 0 if item.is_purchased else 1 }}">
+            <button class="button" type="submit">{{ 'Mark as not bought' if item.is_purchased else 'Mark as bought' }}</button>
+          </form>
+          <form method="post" action="{{ url_for('shopping.remove_item', **ids) }}">
+            {{ csrf_field() }}
+            <button class="button is-danger is-light" type="submit">Remove</button>
+          </form>
+        </div>
+      {% endif %}
+    </div>
+  {% else %}
+    <div class="notification is-info is-light">This list is empty.</div>
+  {% endfor %}
+
+  {% if is_open %}
+  <div class="columns">
+    <div class="column">
+      <form class="box" method="post" action="{{ url_for('shopping.add_item', list_id=lid) }}">
+        {{ csrf_field() }}
+        <h2 class="title is-5">Add an item</h2>
+        <div class="field">
+          <label class="label" for="ingredient_id">Ingredient</label>
+          <div class="select is-fullwidth"><select id="ingredient_id" name="ingredient_id" required data-ingredient>
+            {% for i in ingredients %}<option value="{{ i.ingredient_id }}" data-type="{{ i.measurement_type }}" data-unit="{{ i.default_unit_id }}">{{ i.name }}</option>{% endfor %}
+          </select></div>
+        </div>
+        <div class="field">
+          <label class="label" for="quantity">Quantity</label>
+          <input class="input" id="quantity" name="quantity" type="number" min="0.000001" step="any" required>
+        </div>
+        <div class="field">
+          <label class="label" for="unit_id">Unit</label>
+          <div class="select"><select id="unit_id" name="unit_id" required data-unit-select>
+            {% for u in units %}<option value="{{ u.unit_id }}" data-type="{{ u.measurement_type }}">{{ u.symbol }}</option>{% endfor %}
+          </select></div>
+        </div>
+        <button class="button button-primary" type="submit">Add item</button>
+      </form>
+    </div>
+    <div class="column">{% with list_id = lid %}{% include "shopping/_recipe_form.html" %}{% endwith %}</div>
+  </div>
+  {% endif %}
+
+  <div class="box">
+    <h2 class="title is-5">List settings</h2>
+    <form method="post" action="{{ url_for('shopping.rename', list_id=lid) }}">
+      {{ csrf_field() }}
+      <label class="label" for="new-title">Title</label>
+      <div class="field has-addons">
+        <div class="control is-expanded"><input class="input" id="new-title" name="title" maxlength="120" value="{{ shopping_list.title }}" required></div>
+        <div class="control"><button class="button" type="submit">Rename</button></div>
+      </div>
+    </form>
+    <div class="buttons mt-4">
+      <form method="post" action="{{ url_for('shopping.set_status', list_id=lid) }}">
+        {{ csrf_field() }}
+        <input type="hidden" name="status" value="{{ 'archived' if is_open else 'open' }}">
+        <button class="button" type="submit">{{ 'Archive' if is_open else 'Reopen' }}</button>
+      </form>
+      <form method="post" action="{{ url_for('shopping.delete', list_id=lid) }}" onsubmit="return confirm('Delete this list? Food already in your pantry stays.')">
+        {{ csrf_field() }}
+        <button class="button is-danger is-light" type="submit">Delete list</button>
+      </form>
+    </div>
+  </div>
+</div></section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/shopping.js') }}" defer></script>{% endblock %}
