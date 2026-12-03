@@ -584,3 +584,222 @@ def classify_lot_status(
     if expiration_date <= alert_cutoff:
         return "expiring"
     return "available"
+
+
+@dataclass(frozen=True)
+class InventoryStatusCounts:
+    """Count of owned pantry lots in each inventory status bucket (FR-06)."""
+
+    available: int = 0
+    expiring: int = 0
+    expired: int = 0
+    depleted: int = 0
+
+    @property
+    def usable(self) -> int:
+        return self.available + self.expiring
+
+    @property
+    def total(self) -> int:
+        return self.available + self.expiring + self.expired + self.depleted
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "available": self.available,
+            "expiring": self.expiring,
+            "expired": self.expired,
+            "depleted": self.depleted,
+            "usable": self.usable,
+            "total": self.total,
+        }
+
+
+@dataclass(frozen=True)
+class IngredientInventoryTotal:
+    """Aggregated inventory totals for one canonical ingredient (FR-06, Q-01)."""
+
+    ingredient_id: int
+    ingredient_name: str
+    ingredient_category: str
+    measurement_type: str
+    canonical_unit_id: int
+    canonical_unit_symbol: str
+    usable_quantity: Decimal
+    available_quantity: Decimal
+    expiring_quantity: Decimal
+    expired_quantity: Decimal
+    usable_lot_count: int
+    expiring_lot_count: int
+    expired_lot_count: int
+    depleted_lot_count: int
+    unknown_expiry_lot_count: int
+    earliest_usable_expiry: date | None
+    incompatible_lot_count: int = 0
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "ingredient_id": self.ingredient_id,
+            "ingredient_name": self.ingredient_name,
+            "ingredient_category": self.ingredient_category,
+            "measurement_type": self.measurement_type,
+            "canonical_unit_id": self.canonical_unit_id,
+            "canonical_unit_symbol": self.canonical_unit_symbol,
+            "usable_quantity": format_quantity(self.usable_quantity),
+            "available_quantity": format_quantity(self.available_quantity),
+            "expiring_quantity": format_quantity(self.expiring_quantity),
+            "expired_quantity": format_quantity(self.expired_quantity),
+            "usable_lot_count": self.usable_lot_count,
+            "expiring_lot_count": self.expiring_lot_count,
+            "expired_lot_count": self.expired_lot_count,
+            "depleted_lot_count": self.depleted_lot_count,
+            "unknown_expiry_lot_count": self.unknown_expiry_lot_count,
+            "earliest_usable_expiry": (
+                self.earliest_usable_expiry.isoformat()
+                if self.earliest_usable_expiry
+                else None
+            ),
+            "incompatible_lot_count": self.incompatible_lot_count,
+        }
+
+
+def aggregate_pantry_lots(
+    lots: list[PantryLot],
+    units_by_id: Mapping[int, Unit],
+    *,
+    reference_date: date | None = None,
+    expiry_alert_days: int = DEFAULT_EXPIRY_ALERT_DAYS,
+) -> tuple[InventoryStatusCounts, list[IngredientInventoryTotal]]:
+    """Classify lots and aggregate compatible quantities into each ingredient's canonical unit.
+
+    Mirrors SQL query Q-01 in exact Decimal arithmetic:
+      - Expired and depleted lots do not contribute to usable_quantity.
+      - Unknown expiration dates contribute to usable_quantity/available_quantity
+        without triggering an expiring alert.
+      - Lots whose unit measurement_type differs from the ingredient's canonical
+        unit dimension are never combined into totals.
+    """
+    today = reference_date or date.today()
+    counts = {"available": 0, "expiring": 0, "expired": 0, "depleted": 0}
+    grouped: dict[int, dict[str, object]] = {}
+
+    for lot in lots:
+        status = classify_lot_status(
+            lot.remaining_quantity,
+            lot.expiration_date,
+            reference_date=today,
+            expiry_alert_days=expiry_alert_days,
+        )
+        counts[status] += 1
+
+        lot_unit = units_by_id.get(lot.unit_id)
+        canonical_unit_id = lot.default_unit_id or lot.unit_id
+        canonical_unit = units_by_id.get(canonical_unit_id)
+        if canonical_unit is None:
+            continue
+
+        bucket = grouped.get(lot.ingredient_id)
+        if bucket is None:
+            bucket = {
+                "ingredient_id": lot.ingredient_id,
+                "ingredient_name": lot.ingredient_name,
+                "ingredient_category": lot.ingredient_category,
+                "measurement_type": canonical_unit.measurement_type,
+                "canonical_unit_id": canonical_unit.unit_id,
+                "canonical_unit_symbol": canonical_unit.symbol,
+                "usable_base": Decimal("0"),
+                "available_base": Decimal("0"),
+                "expiring_base": Decimal("0"),
+                "expired_base": Decimal("0"),
+                "usable_lot_count": 0,
+                "expiring_lot_count": 0,
+                "expired_lot_count": 0,
+                "depleted_lot_count": 0,
+                "unknown_expiry_lot_count": 0,
+                "earliest_usable_expiry": None,
+                "incompatible_lot_count": 0,
+                "canonical_unit": canonical_unit,
+            }
+            grouped[lot.ingredient_id] = bucket
+
+        if status == "depleted":
+            bucket["depleted_lot_count"] = int(bucket["depleted_lot_count"]) + 1
+            continue
+
+        if lot_unit is None or not are_units_compatible(lot_unit, canonical_unit):
+            bucket["incompatible_lot_count"] = int(bucket["incompatible_lot_count"]) + 1
+            continue
+
+        base_qty = to_base_quantity(lot.remaining_quantity, lot_unit)
+        if status == "expired":
+            bucket["expired_base"] = Decimal(bucket["expired_base"]) + base_qty
+            bucket["expired_lot_count"] = int(bucket["expired_lot_count"]) + 1
+            continue
+
+        # Usable lot (available or expiring)
+        bucket["usable_base"] = Decimal(bucket["usable_base"]) + base_qty
+        bucket["usable_lot_count"] = int(bucket["usable_lot_count"]) + 1
+        if status == "expiring":
+            bucket["expiring_base"] = Decimal(bucket["expiring_base"]) + base_qty
+            bucket["expiring_lot_count"] = int(bucket["expiring_lot_count"]) + 1
+        else:
+            bucket["available_base"] = Decimal(bucket["available_base"]) + base_qty
+
+        if lot.expiration_date is None:
+            bucket["unknown_expiry_lot_count"] = int(bucket["unknown_expiry_lot_count"]) + 1
+        else:
+            earliest = bucket["earliest_usable_expiry"]
+            if earliest is None or lot.expiration_date < earliest:
+                bucket["earliest_usable_expiry"] = lot.expiration_date
+
+    totals: list[IngredientInventoryTotal] = []
+    for bucket in grouped.values():
+        canonical_unit = bucket["canonical_unit"]
+        assert isinstance(canonical_unit, Unit)
+        divisor = canonical_unit.base_multiplier
+        totals.append(
+            IngredientInventoryTotal(
+                ingredient_id=int(bucket["ingredient_id"]),
+                ingredient_name=str(bucket["ingredient_name"]),
+                ingredient_category=str(bucket["ingredient_category"]),
+                measurement_type=str(bucket["measurement_type"]),
+                canonical_unit_id=int(bucket["canonical_unit_id"]),
+                canonical_unit_symbol=str(bucket["canonical_unit_symbol"]),
+                usable_quantity=(Decimal(bucket["usable_base"]) / divisor).quantize(
+                    QUANTITY_QUANTUM, rounding=ROUND_HALF_UP
+                ),
+                available_quantity=(Decimal(bucket["available_base"]) / divisor).quantize(
+                    QUANTITY_QUANTUM, rounding=ROUND_HALF_UP
+                ),
+                expiring_quantity=(Decimal(bucket["expiring_base"]) / divisor).quantize(
+                    QUANTITY_QUANTUM, rounding=ROUND_HALF_UP
+                ),
+                expired_quantity=(Decimal(bucket["expired_base"]) / divisor).quantize(
+                    QUANTITY_QUANTUM, rounding=ROUND_HALF_UP
+                ),
+                usable_lot_count=int(bucket["usable_lot_count"]),
+                expiring_lot_count=int(bucket["expiring_lot_count"]),
+                expired_lot_count=int(bucket["expired_lot_count"]),
+                depleted_lot_count=int(bucket["depleted_lot_count"]),
+                unknown_expiry_lot_count=int(bucket["unknown_expiry_lot_count"]),
+                earliest_usable_expiry=bucket["earliest_usable_expiry"],
+                incompatible_lot_count=int(bucket["incompatible_lot_count"]),
+            )
+        )
+
+    totals.sort(
+        key=lambda item: (
+            item.earliest_usable_expiry is None,
+            item.earliest_usable_expiry or date.max,
+            item.ingredient_name.lower(),
+            item.ingredient_id,
+        )
+    )
+    return (
+        InventoryStatusCounts(
+            available=counts["available"],
+            expiring=counts["expiring"],
+            expired=counts["expired"],
+            depleted=counts["depleted"],
+        ),
+        totals,
+    )

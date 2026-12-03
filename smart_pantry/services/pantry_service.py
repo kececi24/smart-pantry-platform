@@ -1,4 +1,4 @@
-"""Use-case service for owner-scoped pantry-lot CRUD (FR-05, WBS-4.2)."""
+"""Use-case service for owner-scoped pantry-lot CRUD and inventory summaries (FR-05, FR-06, WBS-4.2, WBS-4.3)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from smart_pantry.core.database import get_db, transaction
 from smart_pantry.core.errors import ConflictError, NotFoundError, ValidationError
 from smart_pantry.models.pantry import (
     LOT_STATUSES,
+    IngredientInventoryTotal,
+    InventoryStatusCounts,
     PantryLot,
     PantryLotCommand,
     format_quantity,
@@ -35,6 +37,31 @@ class PantryListPage:
     sort: str
     locations: list[str]
     expiry_alert_days: int
+
+
+@dataclass(frozen=True)
+class PantryInventorySummary:
+    """Combined inventory read model for FR-06 (Q-01) and pantry screens."""
+
+    page_result: PantryListPage
+    status_counts: InventoryStatusCounts
+    ingredient_totals: list[IngredientInventoryTotal]
+    reference_date: date
+    expiry_alert_days: int
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "lots": [lot.to_dict() for lot in self.page_result.lots],
+            "total": self.page_result.total,
+            "page": self.page_result.page,
+            "per_page": self.page_result.per_page,
+            "total_pages": self.page_result.total_pages,
+            "locations": self.page_result.locations,
+            "expiry_alert_days": self.expiry_alert_days,
+            "reference_date": self.reference_date.isoformat(),
+            "status_counts": self.status_counts.to_dict(),
+            "ingredient_totals": [item.to_dict() for item in self.ingredient_totals],
+        }
 
 
 class PantryService:
@@ -136,6 +163,89 @@ class PantryService:
             status=cleaned_status,
             sort=safe_sort,
             locations=locations,
+            expiry_alert_days=alert_days,
+        )
+
+    def inventory_summary(
+        self,
+        user_id: uuid.UUID,
+        *,
+        ingredient_id: int | None = None,
+        query: str | None = None,
+        location: str | None = None,
+        status: str | None = None,
+        sort: str = "expiry_asc",
+        page: int = 1,
+        per_page: int = 25,
+        reference_date: date | None = None,
+    ) -> PantryInventorySummary:
+        """Return paginated lots, status counts, and compatible-unit totals (FR-06, Q-01)."""
+        conn = self._conn()
+        today = reference_date or self._date_provider()
+        alert_days = self.pantry_repo.get_user_expiry_alert_days(conn, user_id)
+
+        cleaned_query = (query or "").strip()
+        cleaned_location = (location or "").strip()
+        cleaned_status = (status or "").strip().lower()
+        if cleaned_status and cleaned_status not in LOT_STATUSES:
+            cleaned_status = ""
+        safe_sort = sort if sort in PANTRY_SORT_CLAUSES else "expiry_asc"
+        safe_page = max(1, int(page))
+        safe_per_page = max(1, min(100, int(per_page)))
+
+        lots, total = self.pantry_repo.list_for_user(
+            conn,
+            user_id,
+            ingredient_id=ingredient_id,
+            query=cleaned_query or None,
+            location=cleaned_location or None,
+            status=cleaned_status or None,
+            sort=safe_sort,
+            reference_date=today,
+            expiry_alert_days=alert_days,
+            page=safe_page,
+            per_page=safe_per_page,
+        )
+        locations = self.pantry_repo.list_locations_for_user(conn, user_id)
+        status_counts = self.pantry_repo.get_status_counts(
+            conn,
+            user_id,
+            ingredient_id=ingredient_id,
+            query=cleaned_query or None,
+            location=cleaned_location or None,
+            reference_date=today,
+            expiry_alert_days=alert_days,
+        )
+        ingredient_totals = self.pantry_repo.aggregate_usable_inventory(
+            conn,
+            user_id,
+            ingredient_id=ingredient_id,
+            query=cleaned_query or None,
+            location=cleaned_location or None,
+            status=cleaned_status or None,
+            reference_date=today,
+            expiry_alert_days=alert_days,
+        )
+        total_pages = max(1, math.ceil(total / safe_per_page)) if total else 1
+        page_result = PantryListPage(
+            lots=lots,
+            total=total,
+            page=safe_page,
+            per_page=safe_per_page,
+            total_pages=total_pages,
+            query=cleaned_query,
+            ingredient_id=ingredient_id,
+            location=cleaned_location,
+            status=cleaned_status,
+            sort=safe_sort,
+            locations=locations,
+            expiry_alert_days=alert_days,
+        )
+        return PantryInventorySummary(
+            page_result=page_result,
+            status_counts=status_counts,
+            ingredient_totals=ingredient_totals,
+            reference_date=today,
             expiry_alert_days=alert_days,
         )
 

@@ -16,10 +16,13 @@ from smart_pantry.core.security import AuthenticatedUser, create_access_token
 from smart_pantry.models.pantry import (
     Ingredient,
     IngredientCommand,
+    IngredientInventoryTotal,
+    InventoryStatusCounts,
     PantryLot,
     PantryLotCommand,
     Unit,
     UnitCommand,
+    aggregate_pantry_lots,
     are_units_compatible,
     classify_lot_status,
     convert_quantity,
@@ -295,6 +298,90 @@ class FakePantryRepo:
         total = len(items)
         start = (page - 1) * per_page
         return items[start : start + per_page], total
+
+    def _filtered_owned(
+        self,
+        user_id: uuid.UUID,
+        *,
+        ingredient_id=None,
+        query=None,
+        location=None,
+        status=None,
+        reference_date=None,
+        expiry_alert_days=7,
+    ) -> list[PantryLot]:
+        items = [
+            self._hydrate(lot, reference_date=reference_date, expiry_alert_days=expiry_alert_days)
+            for lot in self.lots.values()
+            if lot.user_id == user_id
+        ]
+        if ingredient_id is not None:
+            items = [l for l in items if l.ingredient_id == ingredient_id]
+        if query:
+            q = query.lower()
+            items = [l for l in items if q in l.ingredient_name.lower() or q in l.storage_location.lower()]
+        if location:
+            items = [l for l in items if l.storage_location == location]
+        if status:
+            items = [l for l in items if l.status == status]
+        return items
+
+    def get_status_counts(
+        self,
+        _conn,
+        user_id: uuid.UUID,
+        *,
+        ingredient_id=None,
+        query=None,
+        location=None,
+        reference_date=None,
+        expiry_alert_days=7,
+    ) -> InventoryStatusCounts:
+        items = self._filtered_owned(
+            user_id,
+            ingredient_id=ingredient_id,
+            query=query,
+            location=location,
+            status=None,
+            reference_date=reference_date,
+            expiry_alert_days=expiry_alert_days,
+        )
+        counts, _ = aggregate_pantry_lots(
+            items,
+            self.unit_repo.units,
+            reference_date=reference_date,
+            expiry_alert_days=expiry_alert_days,
+        )
+        return counts
+
+    def aggregate_usable_inventory(
+        self,
+        _conn,
+        user_id: uuid.UUID,
+        *,
+        ingredient_id=None,
+        query=None,
+        location=None,
+        status=None,
+        reference_date=None,
+        expiry_alert_days=7,
+    ) -> list[IngredientInventoryTotal]:
+        items = self._filtered_owned(
+            user_id,
+            ingredient_id=ingredient_id,
+            query=query,
+            location=location,
+            status=status,
+            reference_date=reference_date,
+            expiry_alert_days=expiry_alert_days,
+        )
+        _, totals = aggregate_pantry_lots(
+            items,
+            self.unit_repo.units,
+            reference_date=reference_date,
+            expiry_alert_days=expiry_alert_days,
+        )
+        return totals
 
     def get_owned(self, _conn, user_id: uuid.UUID, pantry_item_id: int, *, reference_date=None, expiry_alert_days=7):
         lot = self.lots.get(pantry_item_id)

@@ -20,6 +20,138 @@
       </div>
     </div>
 
+    {% if status_counts is defined %}
+      <nav class="pantry-status-grid" aria-label="Inventory status overview">
+        <a
+          class="pantry-status-card {% if not page_result.status %}is-active{% endif %}"
+          href="{{ url_for('pantry.index', q=page_result.query or None, ingredient_id=page_result.ingredient_id, location=page_result.location or None, sort=page_result.sort) }}"
+        >
+          <span class="status-label">All lots</span>
+          <strong>{{ status_counts.total }}</strong>
+          <span class="is-size-7 has-text-grey">{{ status_counts.usable }} usable</span>
+        </a>
+        <a
+          class="pantry-status-card {% if page_result.status == 'available' %}is-active{% endif %}"
+          href="{{ url_for('pantry.index', q=page_result.query or None, ingredient_id=page_result.ingredient_id, location=page_result.location or None, status='available', sort=page_result.sort) }}"
+        >
+          <span class="status-label">Available</span>
+          <strong>{{ status_counts.available }}</strong>
+          <span class="tag is-success is-light is-small mt-1">Fresh / No date</span>
+        </a>
+        <a
+          class="pantry-status-card {% if page_result.status == 'expiring' %}is-active{% endif %}"
+          href="{{ url_for('pantry.index', q=page_result.query or None, ingredient_id=page_result.ingredient_id, location=page_result.location or None, status='expiring', sort=page_result.sort) }}"
+        >
+          <span class="status-label">Expiring soon</span>
+          <strong>{{ status_counts.expiring }}</strong>
+          <span class="tag is-warning is-light is-small mt-1">Within {{ page_result.expiry_alert_days }}d</span>
+        </a>
+        <a
+          class="pantry-status-card {% if page_result.status == 'expired' %}is-active{% endif %}"
+          href="{{ url_for('pantry.index', q=page_result.query or None, ingredient_id=page_result.ingredient_id, location=page_result.location or None, status='expired', sort=page_result.sort) }}"
+        >
+          <span class="status-label">Expired</span>
+          <strong>{{ status_counts.expired }}</strong>
+          <span class="tag is-danger is-light is-small mt-1">Excluded from usable</span>
+        </a>
+        <a
+          class="pantry-status-card {% if page_result.status == 'depleted' %}is-active{% endif %}"
+          href="{{ url_for('pantry.index', q=page_result.query or None, ingredient_id=page_result.ingredient_id, location=page_result.location or None, status='depleted', sort=page_result.sort) }}"
+        >
+          <span class="status-label">Depleted</span>
+          <strong>{{ status_counts.depleted }}</strong>
+          <span class="tag is-light is-small mt-1">Zero balance</span>
+        </a>
+      </nav>
+    {% endif %}
+
+    {% if ingredient_totals %}
+      <section class="box summary-panel mb-5" aria-labelledby="usable-totals-heading">
+        <div class="level is-mobile mb-3">
+          <div class="level-left">
+            <div>
+              <h2 id="usable-totals-heading" class="title is-5 mb-1">Usable Inventory Totals</h2>
+              <p class="is-size-7 has-text-grey">
+                Compatible units are converted to each ingredient's canonical unit. Expired and depleted lots are excluded.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div class="table-container desktop-table">
+          <table class="table is-striped is-hoverable is-fullwidth is-narrow">
+            <thead>
+              <tr>
+                <th>Ingredient</th>
+                <th>Usable Total</th>
+                <th>Expiring Portion</th>
+                <th>Usable Lots</th>
+                <th>Earliest Known Expiry</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for total in ingredient_totals %}
+                <tr>
+                  <td>
+                    <strong>{{ total.ingredient_name }}</strong>
+                    <span class="is-size-7 has-text-grey ml-1">{{ total.ingredient_category }}</span>
+                  </td>
+                  <td>
+                    <strong>{{ format_quantity(total.usable_quantity) }} {{ total.canonical_unit_symbol }}</strong>
+                    {% if total.expired_lot_count > 0 %}
+                      <span class="tag is-danger is-light is-small ml-1">{{ total.expired_lot_count }} expired excluded</span>
+                    {% endif %}
+                  </td>
+                  <td>
+                    {% if total.expiring_lot_count > 0 %}
+                      <span class="tag is-warning is-light">{{ format_quantity(total.expiring_quantity) }} {{ total.canonical_unit_symbol }}</span>
+                    {% else %}
+                      <span class="has-text-grey">None</span>
+                    {% endif %}
+                  </td>
+                  <td>
+                    {{ total.usable_lot_count }}
+                    {% if total.unknown_expiry_lot_count > 0 %}
+                      <span class="is-size-7 has-text-grey">({{ total.unknown_expiry_lot_count }} no date)</span>
+                    {% endif %}
+                  </td>
+                  <td>
+                    {% if total.earliest_usable_expiry %}
+                      {{ total.earliest_usable_expiry.isoformat() }}
+                    {% else %}
+                      <span class="has-text-grey">Unknown</span>
+                    {% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="mobile-cards">
+          {% for total in ingredient_totals %}
+            <article class="box mobile-record-card">
+              <div class="mobile-record-top">
+                <div>
+                  <h3 class="title is-6 mb-1">{{ total.ingredient_name }}</h3>
+                  <p class="is-size-7 has-text-grey">{{ total.ingredient_category }}</p>
+                </div>
+                <span class="tag is-info is-light">{{ format_quantity(total.usable_quantity) }} {{ total.canonical_unit_symbol }}</span>
+              </div>
+              <p class="is-size-7">
+                Usable lots: <strong>{{ total.usable_lot_count }}</strong>
+                · Earliest expiry:
+                <strong>{{ total.earliest_usable_expiry.isoformat() if total.earliest_usable_expiry else 'Unknown' }}</strong>
+                {% if total.expiring_lot_count > 0 %}
+                  · <span class="has-text-warning-dark">Expiring: {{ format_quantity(total.expiring_quantity) }} {{ total.canonical_unit_symbol }}</span>
+                {% endif %}
+              </p>
+            </article>
+          {% endfor %}
+        </div>
+      </section>
+    {% endif %}
+
     <form class="box filter-panel" method="get" action="{{ url_for('pantry.index') }}">
       <div class="columns is-multiline">
         <div class="column is-12-mobile is-4-tablet">

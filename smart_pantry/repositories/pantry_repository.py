@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import uuid
 
 from smart_pantry.core.errors import ValidationError
@@ -12,6 +12,9 @@ from smart_pantry.core.identifiers import uuid_from_db, uuid_to_db
 from smart_pantry.models.pantry import (
     DEFAULT_EXPIRY_ALERT_DAYS,
     LOT_STATUSES,
+    QUANTITY_QUANTUM,
+    IngredientInventoryTotal,
+    InventoryStatusCounts,
     PantryLot,
     PantryLotCommand,
     classify_lot_status,
@@ -100,55 +103,50 @@ def _row_to_pantry_lot(
     )
 
 
+def _quantize_decimal(value) -> Decimal:
+    if value is None:
+        return Decimal("0.000000")
+    return Decimal(str(value)).quantize(QUANTITY_QUANTUM, rounding=ROUND_HALF_UP)
+
+
+def _row_to_ingredient_total(row: dict) -> IngredientInventoryTotal:
+    return IngredientInventoryTotal(
+        ingredient_id=int(row["ingredient_id"]),
+        ingredient_name=str(row["ingredient_name"]),
+        ingredient_category=str(row["ingredient_category"]),
+        measurement_type=str(row["measurement_type"]),
+        canonical_unit_id=int(row["canonical_unit_id"]),
+        canonical_unit_symbol=str(row["canonical_unit_symbol"]),
+        usable_quantity=_quantize_decimal(row.get("usable_quantity")),
+        available_quantity=_quantize_decimal(row.get("available_quantity")),
+        expiring_quantity=_quantize_decimal(row.get("expiring_quantity")),
+        expired_quantity=_quantize_decimal(row.get("expired_quantity")),
+        usable_lot_count=int(row.get("usable_lot_count") or 0),
+        expiring_lot_count=int(row.get("expiring_lot_count") or 0),
+        expired_lot_count=int(row.get("expired_lot_count") or 0),
+        depleted_lot_count=int(row.get("depleted_lot_count") or 0),
+        unknown_expiry_lot_count=int(row.get("unknown_expiry_lot_count") or 0),
+        earliest_usable_expiry=_coerce_date(row.get("earliest_usable_expiry")),
+        incompatible_lot_count=int(row.get("incompatible_lot_count") or 0),
+    )
+
+
 class PantryRepository:
     """Owner-scoped raw SQL repository for PantryItems."""
 
-    def get_user_expiry_alert_days(self, connection, user_id: uuid.UUID) -> int:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT expiry_alert_days
-                FROM UserPreferences
-                WHERE user_id = %s
-                """,
-                (uuid_to_db(user_id),),
-            )
-            row = cursor.fetchone()
-        if not row or row.get("expiry_alert_days") is None:
-            return DEFAULT_EXPIRY_ALERT_DAYS
-        return int(row["expiry_alert_days"])
-
-    def list_locations_for_user(self, connection, user_id: uuid.UUID) -> list[str]:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT DISTINCT storage_location
-                FROM PantryItems
-                WHERE user_id = %s
-                ORDER BY storage_location ASC
-                """,
-                (uuid_to_db(user_id),),
-            )
-            return [str(row["storage_location"]) for row in cursor.fetchall()]
-
-    def list_for_user(
-        self,
-        connection,
+    @staticmethod
+    def _build_filter_conditions(
         user_id: uuid.UUID,
         *,
         ingredient_id: int | None = None,
         query: str | None = None,
         location: str | None = None,
         status: str | None = None,
-        sort: str = "expiry_asc",
         reference_date: date | None = None,
         expiry_alert_days: int = DEFAULT_EXPIRY_ALERT_DAYS,
-        page: int = 1,
-        per_page: int = 25,
-    ) -> tuple[list[PantryLot], int]:
+    ) -> tuple[str, list[object], date, date]:
         today = reference_date or date.today()
         alert_cutoff = today + timedelta(days=max(0, int(expiry_alert_days)))
-        order_by = PANTRY_SORT_CLAUSES.get(sort, PANTRY_SORT_CLAUSES["expiry_asc"])
 
         conditions: list[str] = ["p.user_id = %s"]
         params: list[object] = [uuid_to_db(user_id)]
@@ -165,7 +163,9 @@ class PantryRepository:
                     .replace("%", "\\%")
                     .replace("_", "\\_")
                 )
-                conditions.append("(i.name LIKE %s ESCAPE '\\\\' OR p.storage_location LIKE %s ESCAPE '\\\\')")
+                conditions.append(
+                    "(i.name LIKE %s ESCAPE '\\\\' OR p.storage_location LIKE %s ESCAPE '\\\\')"
+                )
                 like_term = f"%{escaped}%"
                 params.extend([like_term, like_term])
 
@@ -196,7 +196,61 @@ class PantryRepository:
                 )
                 params.append(alert_cutoff)
 
-        where_clause = "WHERE " + " AND ".join(conditions)
+        return "WHERE " + " AND ".join(conditions), params, today, alert_cutoff
+
+    def get_user_expiry_alert_days(self, connection, user_id: uuid.UUID) -> int:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT expiry_alert_days
+                FROM UserPreferences
+                WHERE user_id = %s
+                """,
+                (uuid_to_db(user_id),),
+            )
+            row = cursor.fetchone()
+        if not row or row.get("expiry_alert_days") is None:
+            return DEFAULT_EXPIRY_ALERT_DAYS
+        return int(row["expiry_alert_days"])
+
+    def list_locations_for_user(self, connection, user_id: uuid.UUID) -> list[str]:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT DISTINCT storage_location
+                FROM PantryItems
+                WHERE user_id = %s
+                ORDER BY storage_location ASC
+                """,
+                (uuid_to_db(user_id),),
+            )
+            return [str(row["storage_location"]) for row in cursor.fetchall()]
+
+    def build_list_queries(
+        self,
+        user_id: uuid.UUID,
+        *,
+        ingredient_id: int | None = None,
+        query: str | None = None,
+        location: str | None = None,
+        status: str | None = None,
+        sort: str = "expiry_asc",
+        reference_date: date | None = None,
+        expiry_alert_days: int = DEFAULT_EXPIRY_ALERT_DAYS,
+        page: int = 1,
+        per_page: int = 25,
+    ) -> tuple[str, tuple[object, ...], str, tuple[object, ...], date]:
+        """Build parameterized count and deferred-join paginated lot SQL queries."""
+        where_clause, params, today, _alert_cutoff = self._build_filter_conditions(
+            user_id,
+            ingredient_id=ingredient_id,
+            query=query,
+            location=location,
+            status=status,
+            reference_date=reference_date,
+            expiry_alert_days=expiry_alert_days,
+        )
+        order_by = PANTRY_SORT_CLAUSES.get(sort, PANTRY_SORT_CLAUSES["expiry_asc"])
         safe_page = max(1, int(page))
         safe_per_page = max(1, min(100, int(per_page)))
         offset = (safe_page - 1) * safe_per_page
@@ -207,6 +261,7 @@ class PantryRepository:
             INNER JOIN Ingredients i ON i.ingredient_id = p.ingredient_id
             {where_clause}
         """
+        # Deferred join limits correlated reference-count subqueries to <= per_page rows.
         data_sql = f"""
             SELECT
                 p.pantry_item_id,
@@ -229,19 +284,55 @@ class PantryRepository:
                 u.base_multiplier,
                 (SELECT COUNT(*) FROM ConsumptionItems ci WHERE ci.pantry_item_id = p.pantry_item_id) AS consumption_ref_count,
                 (SELECT COUNT(*) FROM ShoppingListItems sli WHERE sli.purchased_pantry_item_id = p.pantry_item_id) AS purchase_ref_count
-            FROM PantryItems p
+            FROM (
+                SELECT p.pantry_item_id
+                FROM PantryItems p
+                INNER JOIN Ingredients i ON i.ingredient_id = p.ingredient_id
+                {where_clause}
+                ORDER BY {order_by}
+                LIMIT %s OFFSET %s
+            ) page_ids
+            INNER JOIN PantryItems p ON p.pantry_item_id = page_ids.pantry_item_id
             INNER JOIN Ingredients i ON i.ingredient_id = p.ingredient_id
             INNER JOIN Units u ON u.unit_id = p.unit_id
             INNER JOIN Units du ON du.unit_id = i.default_unit_id
-            {where_clause}
             ORDER BY {order_by}
-            LIMIT %s OFFSET %s
         """
+        base_params = tuple(params)
+        return count_sql, base_params, data_sql, base_params + (safe_per_page, offset), today
+
+    def list_for_user(
+        self,
+        connection,
+        user_id: uuid.UUID,
+        *,
+        ingredient_id: int | None = None,
+        query: str | None = None,
+        location: str | None = None,
+        status: str | None = None,
+        sort: str = "expiry_asc",
+        reference_date: date | None = None,
+        expiry_alert_days: int = DEFAULT_EXPIRY_ALERT_DAYS,
+        page: int = 1,
+        per_page: int = 25,
+    ) -> tuple[list[PantryLot], int]:
+        count_sql, count_params, data_sql, data_params, today = self.build_list_queries(
+            user_id,
+            ingredient_id=ingredient_id,
+            query=query,
+            location=location,
+            status=status,
+            sort=sort,
+            reference_date=reference_date,
+            expiry_alert_days=expiry_alert_days,
+            page=page,
+            per_page=per_page,
+        )
 
         with connection.cursor() as cursor:
-            cursor.execute(count_sql, tuple(params))
+            cursor.execute(count_sql, count_params)
             total = int((cursor.fetchone() or {}).get("total", 0))
-            cursor.execute(data_sql, tuple(params) + (safe_per_page, offset))
+            cursor.execute(data_sql, data_params)
             lots = [
                 _row_to_pantry_lot(
                     row,
@@ -251,6 +342,213 @@ class PantryRepository:
                 for row in cursor.fetchall()
             ]
         return lots, total
+
+    def get_status_counts(
+        self,
+        connection,
+        user_id: uuid.UUID,
+        *,
+        ingredient_id: int | None = None,
+        query: str | None = None,
+        location: str | None = None,
+        reference_date: date | None = None,
+        expiry_alert_days: int = DEFAULT_EXPIRY_ALERT_DAYS,
+    ) -> InventoryStatusCounts:
+        """Return owner-scoped lot counts across available, expiring, expired, and depleted."""
+        where_clause, filter_params, today, alert_cutoff = self._build_filter_conditions(
+            user_id,
+            ingredient_id=ingredient_id,
+            query=query,
+            location=location,
+            status=None,
+            reference_date=reference_date,
+            expiry_alert_days=expiry_alert_days,
+        )
+        sql = f"""
+            SELECT
+                COALESCE(SUM(CASE
+                    WHEN p.remaining_quantity > 0
+                     AND (p.expiration_date IS NULL OR p.expiration_date > %s)
+                    THEN 1 ELSE 0 END), 0) AS available_count,
+                COALESCE(SUM(CASE
+                    WHEN p.remaining_quantity > 0
+                     AND p.expiration_date IS NOT NULL
+                     AND p.expiration_date >= %s
+                     AND p.expiration_date <= %s
+                    THEN 1 ELSE 0 END), 0) AS expiring_count,
+                COALESCE(SUM(CASE
+                    WHEN p.remaining_quantity > 0
+                     AND p.expiration_date IS NOT NULL
+                     AND p.expiration_date < %s
+                    THEN 1 ELSE 0 END), 0) AS expired_count,
+                COALESCE(SUM(CASE
+                    WHEN p.remaining_quantity = 0
+                    THEN 1 ELSE 0 END), 0) AS depleted_count
+            FROM PantryItems p
+            INNER JOIN Ingredients i ON i.ingredient_id = p.ingredient_id
+            {where_clause}
+        """
+        params = (alert_cutoff, today, alert_cutoff, today) + tuple(filter_params)
+        with connection.cursor() as cursor:
+            cursor.execute(sql, params)
+            row = cursor.fetchone() or {}
+        return InventoryStatusCounts(
+            available=int(row.get("available_count") or 0),
+            expiring=int(row.get("expiring_count") or 0),
+            expired=int(row.get("expired_count") or 0),
+            depleted=int(row.get("depleted_count") or 0),
+        )
+
+    def build_aggregation_query(
+        self,
+        user_id: uuid.UUID,
+        *,
+        ingredient_id: int | None = None,
+        query: str | None = None,
+        location: str | None = None,
+        status: str | None = None,
+        reference_date: date | None = None,
+        expiry_alert_days: int = DEFAULT_EXPIRY_ALERT_DAYS,
+    ) -> tuple[str, tuple[object, ...]]:
+        """Build Milestone 2 Q-01 SQL for compatible-unit usable stock aggregation."""
+        where_clause, filter_params, today, alert_cutoff = self._build_filter_conditions(
+            user_id,
+            ingredient_id=ingredient_id,
+            query=query,
+            location=location,
+            status=status,
+            reference_date=reference_date,
+            expiry_alert_days=expiry_alert_days,
+        )
+        sql = f"""
+            SELECT
+                i.ingredient_id,
+                i.name AS ingredient_name,
+                i.category AS ingredient_category,
+                du.unit_id AS canonical_unit_id,
+                du.symbol AS canonical_unit_symbol,
+                du.measurement_type,
+                COALESCE(SUM(CASE
+                    WHEN p.remaining_quantity > 0
+                     AND (p.expiration_date IS NULL OR p.expiration_date >= %s)
+                     AND u.measurement_type = du.measurement_type
+                    THEN (p.remaining_quantity * u.base_multiplier) / du.base_multiplier
+                    ELSE 0 END), 0) AS usable_quantity,
+                COALESCE(SUM(CASE
+                    WHEN p.remaining_quantity > 0
+                     AND (p.expiration_date IS NULL OR p.expiration_date > %s)
+                     AND u.measurement_type = du.measurement_type
+                    THEN (p.remaining_quantity * u.base_multiplier) / du.base_multiplier
+                    ELSE 0 END), 0) AS available_quantity,
+                COALESCE(SUM(CASE
+                    WHEN p.remaining_quantity > 0
+                     AND p.expiration_date IS NOT NULL
+                     AND p.expiration_date >= %s
+                     AND p.expiration_date <= %s
+                     AND u.measurement_type = du.measurement_type
+                    THEN (p.remaining_quantity * u.base_multiplier) / du.base_multiplier
+                    ELSE 0 END), 0) AS expiring_quantity,
+                COALESCE(SUM(CASE
+                    WHEN p.remaining_quantity > 0
+                     AND p.expiration_date IS NOT NULL
+                     AND p.expiration_date < %s
+                     AND u.measurement_type = du.measurement_type
+                    THEN (p.remaining_quantity * u.base_multiplier) / du.base_multiplier
+                    ELSE 0 END), 0) AS expired_quantity,
+                COALESCE(SUM(CASE
+                    WHEN p.remaining_quantity > 0
+                     AND (p.expiration_date IS NULL OR p.expiration_date >= %s)
+                     AND u.measurement_type = du.measurement_type
+                    THEN 1 ELSE 0 END), 0) AS usable_lot_count,
+                COALESCE(SUM(CASE
+                    WHEN p.remaining_quantity > 0
+                     AND p.expiration_date IS NOT NULL
+                     AND p.expiration_date >= %s
+                     AND p.expiration_date <= %s
+                     AND u.measurement_type = du.measurement_type
+                    THEN 1 ELSE 0 END), 0) AS expiring_lot_count,
+                COALESCE(SUM(CASE
+                    WHEN p.remaining_quantity > 0
+                     AND p.expiration_date IS NOT NULL
+                     AND p.expiration_date < %s
+                     AND u.measurement_type = du.measurement_type
+                    THEN 1 ELSE 0 END), 0) AS expired_lot_count,
+                COALESCE(SUM(CASE
+                    WHEN p.remaining_quantity = 0
+                    THEN 1 ELSE 0 END), 0) AS depleted_lot_count,
+                COALESCE(SUM(CASE
+                    WHEN p.remaining_quantity > 0
+                     AND p.expiration_date IS NULL
+                     AND u.measurement_type = du.measurement_type
+                    THEN 1 ELSE 0 END), 0) AS unknown_expiry_lot_count,
+                COALESCE(SUM(CASE
+                    WHEN p.remaining_quantity > 0
+                     AND u.measurement_type <> du.measurement_type
+                    THEN 1 ELSE 0 END), 0) AS incompatible_lot_count,
+                MIN(CASE
+                    WHEN p.remaining_quantity > 0
+                     AND p.expiration_date IS NOT NULL
+                     AND p.expiration_date >= %s
+                     AND u.measurement_type = du.measurement_type
+                    THEN p.expiration_date
+                    ELSE NULL END) AS earliest_usable_expiry
+            FROM PantryItems p
+            INNER JOIN Ingredients i ON i.ingredient_id = p.ingredient_id
+            INNER JOIN Units u ON u.unit_id = p.unit_id
+            INNER JOIN Units du ON du.unit_id = i.default_unit_id
+            {where_clause}
+            GROUP BY
+                i.ingredient_id,
+                i.name,
+                i.category,
+                du.unit_id,
+                du.symbol,
+                du.measurement_type
+            ORDER BY
+                (earliest_usable_expiry IS NULL) ASC,
+                earliest_usable_expiry ASC,
+                i.name ASC,
+                i.ingredient_id ASC
+        """
+        params = (
+            today,
+            alert_cutoff,
+            today,
+            alert_cutoff,
+            today,
+            today,
+            today,
+            alert_cutoff,
+            today,
+            today,
+        ) + tuple(filter_params)
+        return sql, params
+
+    def aggregate_usable_inventory(
+        self,
+        connection,
+        user_id: uuid.UUID,
+        *,
+        ingredient_id: int | None = None,
+        query: str | None = None,
+        location: str | None = None,
+        status: str | None = None,
+        reference_date: date | None = None,
+        expiry_alert_days: int = DEFAULT_EXPIRY_ALERT_DAYS,
+    ) -> list[IngredientInventoryTotal]:
+        """Execute Q-01 to aggregate compatible usable stock by canonical ingredient."""
+        sql, params = self.build_aggregation_query(
+            user_id,
+            ingredient_id=ingredient_id,
+            query=query,
+            location=location,
+            status=status,
+            reference_date=reference_date,
+            expiry_alert_days=expiry_alert_days,
+        )
+        with connection.cursor() as cursor:
+            cursor.execute(sql, params)
+            return [_row_to_ingredient_total(row) for row in cursor.fetchall()]
 
     def get_owned(
         self,
