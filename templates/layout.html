@@ -68,7 +68,11 @@
                 href="{{ url_for('ingredients.index') }}"
                 {% if request.endpoint and request.endpoint.startswith('ingredients.') %}aria-current="page"{% endif %}
               >Catalog</a>
-              <span class="navbar-item is-disabled" aria-disabled="true">Recipes</span>
+              <a
+                class="navbar-item {% if request.endpoint and request.endpoint.startswith('recipes.') %}is-active{% endif %}"
+                href="{{ url_for('recipes.index') }}"
+                {% if request.endpoint and request.endpoint.startswith('recipes.') %}aria-current="page"{% endif %}
+              >Recipes</a>
               <a
                 class="navbar-item {% if request.blueprint == 'shopping' %}is-active{% endif %}"
                 href="{{ url_for('shopping.index') if active_user else url_for('auth.login', next=url_for('shopping.index')) }}"

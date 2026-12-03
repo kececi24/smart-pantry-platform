@@ -1,0 +1,47 @@
+{% extends "layout.html" %}
+{% block title %}My recipes{% endblock %}
+
+{% block content %}
+<section class="section">
+  <div class="container is-max-desktop">
+    <div class="level">
+      <div class="level-left"><h1 class="title is-3 level-item">My recipes</h1></div>
+      <div class="level-right">
+        <a class="button button-primary level-item" href="{{ url_for('recipes.new') }}">Create a recipe</a>
+      </div>
+    </div>
+
+    <p class="is-size-7 has-text-grey mb-3">{{ total }} recipe{{ '' if total == 1 else 's' }}</p>
+
+    {% if recipes %}
+      <table class="table is-fullwidth is-striped">
+        <thead><tr><th>Title</th><th>Status</th><th>Servings</th><th>Preparation</th><th></th></tr></thead>
+        <tbody>
+          {% for recipe in recipes %}
+            <tr>
+              <td><a href="{{ url_for('recipes.detail', recipe_id=recipe.recipe_id) }}">{{ recipe.title }}</a></td>
+              <td>
+                {% if recipe.is_published %}<span class="tag is-success">Published</span>{% else %}<span class="tag is-warning">Draft</span>{% endif %}
+                {% if recipe.moderation_reason %}<span class="tag is-danger">Has feedback</span>{% endif %}
+              </td>
+              <td>{{ recipe.base_servings }}</td>
+              <td>{{ recipe.prep_time_in_minutes if recipe.prep_time_in_minutes else '—' }}</td>
+              <td><a class="button is-small is-light" href="{{ url_for('recipes.edit', recipe_id=recipe.recipe_id) }}">Edit</a></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+
+      {% if total_pages > 1 %}
+        <nav class="pagination is-centered" aria-label="My recipe pages">
+          {% if page > 1 %}<a class="pagination-previous" href="{{ url_for('recipes.mine', page=page - 1) }}">Previous</a>{% endif %}
+          {% if page < total_pages %}<a class="pagination-next" href="{{ url_for('recipes.mine', page=page + 1) }}">Next</a>{% endif %}
+          <ul class="pagination-list"><li class="is-size-7">Page {{ page }} of {{ total_pages }}</li></ul>
+        </nav>
+      {% endif %}
+    {% else %}
+      <p class="box">You have not created any recipes yet.</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}
