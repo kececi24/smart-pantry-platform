@@ -8,12 +8,15 @@ The application uses Python and Flask with server-rendered Jinja templates, MySQ
 
 ```text
 .
-├── manage.py                  # CLI entrypoint (migrations + dev server)
+├── manage.py                  # CLI entrypoint (migrations, seeding, benchmarks, dev server)
 ├── smart_pantry/
 │   ├── __init__.py            # Exports create_app()
 │   ├── __main__.py            # `python -m smart_pantry` entrypoint
 │   ├── app.py                 # Flask application factory & blueprint wiring
+│   ├── benchmark.py           # p95 latency benchmark & MySQL EXPLAIN analyzer
 │   ├── config.py              # Environment-backed Config & TestConfig
+│   ├── seed_data.py           # Curated units, ingredients, and dietary tags
+│   ├── seed_generator.py      # Fixed-seed functional & benchmark dataset generator
 │   ├── core/                  # Database lifecycle, security, errors, UUIDv7, migrations
 │   ├── models/                # Domain dataclasses & input validators
 │   ├── repositories/          # Handwritten parameterized raw-SQL queries
@@ -74,10 +77,12 @@ python manage.py seed benchmark-pantry --rows 100000
 python manage.py seed benchmark-recipes --lines 50000
 ```
 
-Measure pantry search/expiration/aggregation latency (p95 < 500 ms target) and inspect MySQL `EXPLAIN` plans:
+Measure pantry search/expiration/aggregation latency (NFR-04: p95 < 500 ms), paginated Q-03 recipe matching (NFR-05: p95 < 1000 ms), and inspect MySQL `EXPLAIN` plans:
 
 ```powershell
 python manage.py benchmark pantry --requests 100 --warmup 10
+python manage.py benchmark recipes --requests 100 --warmup 10
+python manage.py benchmark all --requests 100 --warmup 10 --output benchmark_report.md
 python manage.py benchmark explain
 ```
 
