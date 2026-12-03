@@ -1,6 +1,17 @@
 """Handwritten parameterized raw-SQL repositories."""
 
+from smart_pantry.repositories.catalog_repository import (
+    IngredientRepository,
+    UnitRepository,
+)
+from smart_pantry.repositories.pantry_repository import PantryRepository
 from smart_pantry.repositories.preference_repository import PreferenceRepository
 from smart_pantry.repositories.user_repository import UserRepository
 
-__all__ = ["PreferenceRepository", "UserRepository"]
+__all__ = [
+    "IngredientRepository",
+    "PantryRepository",
+    "PreferenceRepository",
+    "UnitRepository",
+    "UserRepository",
+]

@@ -58,7 +58,16 @@
                 href="{{ url_for('home_page') }}"
                 {% if request.endpoint == 'home_page' %}aria-current="page"{% endif %}
               >Home</a>
-              <span class="navbar-item is-disabled" aria-disabled="true">Pantry</span>
+              <a
+                class="navbar-item {% if request.endpoint and request.endpoint.startswith('pantry.') %}is-active{% endif %}"
+                href="{{ url_for('pantry.index') }}"
+                {% if request.endpoint and request.endpoint.startswith('pantry.') %}aria-current="page"{% endif %}
+              >Pantry</a>
+              <a
+                class="navbar-item {% if request.endpoint and request.endpoint.startswith('ingredients.') %}is-active{% endif %}"
+                href="{{ url_for('ingredients.index') }}"
+                {% if request.endpoint and request.endpoint.startswith('ingredients.') %}aria-current="page"{% endif %}
+              >Catalog</a>
               <span class="navbar-item is-disabled" aria-disabled="true">Recipes</span>
               <span class="navbar-item is-disabled" aria-disabled="true">Shopping</span>
               <span class="navbar-item is-disabled" aria-disabled="true">Reports</span>

@@ -1,0 +1,81 @@
+{% extends "layout.html" %}
+
+{% block title %}{% if mode == 'edit' %}Edit Unit{% else %}Add Unit{% endif %}{% endblock %}
+
+{% block content %}
+<section class="section page-section">
+  <div class="container is-max-desktop">
+    <nav class="breadcrumb" aria-label="breadcrumbs">
+      <ul>
+        <li><a href="{{ url_for('ingredients.index') }}">Ingredients</a></li>
+        <li><a href="{{ url_for('ingredients.units_index') }}">Units</a></li>
+        <li class="is-active"><a href="#" aria-current="page">{% if mode == 'edit' %}Edit {{ unit.symbol }}{% else %}New Unit{% endif %}</a></li>
+      </ul>
+    </nav>
+
+    <div class="box form-card">
+      <h1 class="title is-3">{% if mode == 'edit' %}Edit measurement unit{% else %}Add measurement unit{% endif %}</h1>
+
+      {% if form_error %}
+        <div class="notification is-danger is-light" role="alert">{{ form_error }}</div>
+      {% endif %}
+
+      <form method="post" action="{% if mode == 'edit' %}{{ url_for('ingredients.edit_unit', unit_id=unit.unit_id) }}{% else %}{{ url_for('ingredients.create_unit') }}{% endif %}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+        <div class="field">
+          <label class="label" for="unit-symbol">Symbol</label>
+          <div class="control">
+            <input id="unit-symbol" class="input {% if field_errors.get('symbol') %}is-danger{% endif %}" type="text" name="symbol" maxlength="12" required value="{{ form_data.get('symbol', '') }}" placeholder="e.g. oz">
+          </div>
+          {% if field_errors.get('symbol') %}
+            <p class="help is-danger">{{ field_errors.get('symbol') }}</p>
+          {% endif %}
+        </div>
+
+        <div class="field">
+          <label class="label" for="unit-name">Full name</label>
+          <div class="control">
+            <input id="unit-name" class="input {% if field_errors.get('full_name') %}is-danger{% endif %}" type="text" name="full_name" maxlength="60" required value="{{ form_data.get('full_name', '') }}" placeholder="e.g. ounce">
+          </div>
+          {% if field_errors.get('full_name') %}
+            <p class="help is-danger">{{ field_errors.get('full_name') }}</p>
+          {% endif %}
+        </div>
+
+        <div class="field">
+          <label class="label" for="unit-type">Measurement dimension</label>
+          <div class="control">
+            <div class="select is-fullwidth {% if field_errors.get('measurement_type') %}is-danger{% endif %}">
+              <select id="unit-type" name="measurement_type" required>
+                {% for mtype in measurement_types %}
+                  <option value="{{ mtype }}" {% if form_data.get('measurement_type') == mtype %}selected{% endif %}>{{ mtype|capitalize }}</option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
+          {% if field_errors.get('measurement_type') %}
+            <p class="help is-danger">{{ field_errors.get('measurement_type') }}</p>
+          {% endif %}
+        </div>
+
+        <div class="field">
+          <label class="label" for="unit-multiplier">Base multiplier</label>
+          <div class="control">
+            <input id="unit-multiplier" class="input {% if field_errors.get('base_multiplier') %}is-danger{% endif %}" type="text" inputmode="decimal" name="base_multiplier" required value="{{ form_data.get('base_multiplier', '') }}" placeholder="e.g. 28.3495">
+          </div>
+          <p class="help">Multiplier relative to the base unit (g for mass, ml for volume, pc for count).</p>
+          {% if field_errors.get('base_multiplier') %}
+            <p class="help is-danger">{{ field_errors.get('base_multiplier') }}</p>
+          {% endif %}
+        </div>
+
+        <div class="buttons mt-5">
+          <button class="button is-success" type="submit">{% if mode == 'edit' %}Save changes{% else %}Create unit{% endif %}</button>
+          <a class="button is-light" href="{{ url_for('ingredients.units_index') }}">Cancel</a>
+        </div>
+      </form>
+    </div>
+  </div>
+</section>
+{% endblock %}

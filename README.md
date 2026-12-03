@@ -8,12 +8,15 @@ The application uses Python and Flask with server-rendered Jinja templates, MySQ
 
 ```text
 .
-├── manage.py                  # CLI entrypoint (migrations + dev server)
+├── manage.py                  # CLI entrypoint (migrations, seeding, benchmarks, dev server)
 ├── smart_pantry/
 │   ├── __init__.py            # Exports create_app()
 │   ├── __main__.py            # `python -m smart_pantry` entrypoint
 │   ├── app.py                 # Flask application factory & blueprint wiring
+│   ├── benchmark.py           # p95 latency benchmark & MySQL EXPLAIN analyzer
 │   ├── config.py              # Environment-backed Config & TestConfig
+│   ├── seed_data.py           # Curated units, ingredients, and dietary tags
+│   ├── seed_generator.py      # Fixed-seed functional & benchmark dataset generator
 │   ├── core/                  # Database lifecycle, security, errors, UUIDv7, migrations
 │   ├── models/                # Domain dataclasses & input validators
 │   ├── repositories/          # Handwritten parameterized raw-SQL queries
@@ -65,6 +68,24 @@ python manage.py db upgrade
 python manage.py db verify
 ```
 
+Generate and load the fixed-seed functional dataset (14 tables) or benchmark fixtures:
+
+```powershell
+python manage.py seed verify-dry-run
+python manage.py seed functional --reset
+python manage.py seed benchmark-pantry --rows 100000
+python manage.py seed benchmark-recipes --lines 50000
+```
+
+Measure pantry search/expiration/aggregation latency (NFR-04: p95 < 500 ms), paginated Q-03 recipe matching (NFR-05: p95 < 1000 ms), and inspect MySQL `EXPLAIN` plans:
+
+```powershell
+python manage.py benchmark pantry --requests 100 --warmup 10
+python manage.py benchmark recipes --requests 100 --warmup 10
+python manage.py benchmark all --requests 100 --warmup 10 --output benchmark_report.md
+python manage.py benchmark explain
+```
+
 To reverse the most recent applied migration in a disposable development database:
 
 ```powershell
@@ -102,6 +123,9 @@ Then open `http://127.0.0.1:5000` in your browser.
 - `/` — Public landing page
 - `/auth/register`, `/auth/login`, `/auth/logout` (`POST`) — Registration, sign-in, and token-invalidating sign-out
 - `/auth/account`, `/auth/profile`, `/auth/password`, `/auth/preferences`, `/auth/preferences/reset`, `/auth/delete` — Member profile, preferences, dietary tags, password rotation, and guided account deletion
+- `/ingredients`, `/ingredients/<id>`, `/ingredients/units` — Public ingredient and measurement-unit catalog search and browsing
+- `/ingredients/new`, `/ingredients/<id>/edit`, `/ingredients/<id>/delete`, `/ingredients/units/new`, `/ingredients/units/<id>/edit`, `/ingredients/units/<id>/delete` — Admin ingredient and unit maintenance
+- `/pantry`, `/pantry/summary`, `/pantry/new`, `/pantry/<id>/edit`, `/pantry/<id>/delete` — Owner-scoped pantry-lot CRUD, status classification, expiration views, and compatible-unit usable stock aggregation
 - `/admin/users`, `/admin/users/<user_id>/status` — Admin account listing, enable/disable, and role controls
 
 ## Running Tests
