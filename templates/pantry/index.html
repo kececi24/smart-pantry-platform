@@ -1,0 +1,361 @@
+{% extends "layout.html" %}
+
+{% block title %}My Pantry{% endblock %}
+
+{% block content %}
+<section class="section page-section">
+  <div class="container is-max-desktop">
+    <div class="page-header">
+      <div>
+        <p class="eyebrow-text">Personal Inventory</p>
+        <h1 class="title is-3">My Pantry Lots</h1>
+        <p class="subtitle is-6">
+          Each package is tracked separately so new purchases never hide older expiration dates.
+          Alert window: <strong>{{ page_result.expiry_alert_days }} days</strong>.
+        </p>
+      </div>
+      <div class="buttons">
+        <a class="button is-link is-light" href="{{ url_for('ingredients.index') }}">Browse catalog</a>
+        <a class="button is-primary" href="{{ url_for('pantry.create') }}">Add pantry lot</a>
+      </div>
+    </div>
+
+    {% if status_counts is defined %}
+      <nav class="pantry-status-grid" aria-label="Inventory status overview">
+        <a
+          class="pantry-status-card {% if not page_result.status %}is-active{% endif %}"
+          href="{{ url_for('pantry.index', q=page_result.query or None, ingredient_id=page_result.ingredient_id, location=page_result.location or None, sort=page_result.sort) }}"
+        >
+          <span class="status-label">All lots</span>
+          <strong>{{ status_counts.total }}</strong>
+          <span class="is-size-7 has-text-grey">{{ status_counts.usable }} usable</span>
+        </a>
+        <a
+          class="pantry-status-card {% if page_result.status == 'available' %}is-active{% endif %}"
+          href="{{ url_for('pantry.index', q=page_result.query or None, ingredient_id=page_result.ingredient_id, location=page_result.location or None, status='available', sort=page_result.sort) }}"
+        >
+          <span class="status-label">Available</span>
+          <strong>{{ status_counts.available }}</strong>
+          <span class="tag is-success is-light is-small mt-1">Fresh / No date</span>
+        </a>
+        <a
+          class="pantry-status-card {% if page_result.status == 'expiring' %}is-active{% endif %}"
+          href="{{ url_for('pantry.index', q=page_result.query or None, ingredient_id=page_result.ingredient_id, location=page_result.location or None, status='expiring', sort=page_result.sort) }}"
+        >
+          <span class="status-label">Expiring soon</span>
+          <strong>{{ status_counts.expiring }}</strong>
+          <span class="tag is-warning is-light is-small mt-1">Within {{ page_result.expiry_alert_days }}d</span>
+        </a>
+        <a
+          class="pantry-status-card {% if page_result.status == 'expired' %}is-active{% endif %}"
+          href="{{ url_for('pantry.index', q=page_result.query or None, ingredient_id=page_result.ingredient_id, location=page_result.location or None, status='expired', sort=page_result.sort) }}"
+        >
+          <span class="status-label">Expired</span>
+          <strong>{{ status_counts.expired }}</strong>
+          <span class="tag is-danger is-light is-small mt-1">Excluded from usable</span>
+        </a>
+        <a
+          class="pantry-status-card {% if page_result.status == 'depleted' %}is-active{% endif %}"
+          href="{{ url_for('pantry.index', q=page_result.query or None, ingredient_id=page_result.ingredient_id, location=page_result.location or None, status='depleted', sort=page_result.sort) }}"
+        >
+          <span class="status-label">Depleted</span>
+          <strong>{{ status_counts.depleted }}</strong>
+          <span class="tag is-light is-small mt-1">Zero balance</span>
+        </a>
+      </nav>
+    {% endif %}
+
+    {% if ingredient_totals %}
+      <section class="box summary-panel mb-5" aria-labelledby="usable-totals-heading">
+        <div class="level is-mobile mb-3">
+          <div class="level-left">
+            <div>
+              <h2 id="usable-totals-heading" class="title is-5 mb-1">Usable Inventory Totals</h2>
+              <p class="is-size-7 has-text-grey">
+                Compatible units are converted to each ingredient's canonical unit. Expired and depleted lots are excluded.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div class="table-container desktop-table">
+          <table class="table is-striped is-hoverable is-fullwidth is-narrow">
+            <thead>
+              <tr>
+                <th>Ingredient</th>
+                <th>Usable Total</th>
+                <th>Expiring Portion</th>
+                <th>Usable Lots</th>
+                <th>Earliest Known Expiry</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for total in ingredient_totals %}
+                <tr>
+                  <td>
+                    <strong>{{ total.ingredient_name }}</strong>
+                    <span class="is-size-7 has-text-grey ml-1">{{ total.ingredient_category }}</span>
+                  </td>
+                  <td>
+                    <strong>{{ format_quantity(total.usable_quantity) }} {{ total.canonical_unit_symbol }}</strong>
+                    {% if total.expired_lot_count > 0 %}
+                      <span class="tag is-danger is-light is-small ml-1">{{ total.expired_lot_count }} expired excluded</span>
+                    {% endif %}
+                  </td>
+                  <td>
+                    {% if total.expiring_lot_count > 0 %}
+                      <span class="tag is-warning is-light">{{ format_quantity(total.expiring_quantity) }} {{ total.canonical_unit_symbol }}</span>
+                    {% else %}
+                      <span class="has-text-grey">None</span>
+                    {% endif %}
+                  </td>
+                  <td>
+                    {{ total.usable_lot_count }}
+                    {% if total.unknown_expiry_lot_count > 0 %}
+                      <span class="is-size-7 has-text-grey">({{ total.unknown_expiry_lot_count }} no date)</span>
+                    {% endif %}
+                  </td>
+                  <td>
+                    {% if total.earliest_usable_expiry %}
+                      {{ total.earliest_usable_expiry.isoformat() }}
+                    {% else %}
+                      <span class="has-text-grey">Unknown</span>
+                    {% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="mobile-cards">
+          {% for total in ingredient_totals %}
+            <article class="box mobile-record-card">
+              <div class="mobile-record-top">
+                <div>
+                  <h3 class="title is-6 mb-1">{{ total.ingredient_name }}</h3>
+                  <p class="is-size-7 has-text-grey">{{ total.ingredient_category }}</p>
+                </div>
+                <span class="tag is-info is-light">{{ format_quantity(total.usable_quantity) }} {{ total.canonical_unit_symbol }}</span>
+              </div>
+              <p class="is-size-7">
+                Usable lots: <strong>{{ total.usable_lot_count }}</strong>
+                · Earliest expiry:
+                <strong>{{ total.earliest_usable_expiry.isoformat() if total.earliest_usable_expiry else 'Unknown' }}</strong>
+                {% if total.expiring_lot_count > 0 %}
+                  · <span class="has-text-warning-dark">Expiring: {{ format_quantity(total.expiring_quantity) }} {{ total.canonical_unit_symbol }}</span>
+                {% endif %}
+              </p>
+            </article>
+          {% endfor %}
+        </div>
+      </section>
+    {% endif %}
+
+    <form class="box filter-panel" method="get" action="{{ url_for('pantry.index') }}">
+      <div class="columns is-multiline">
+        <div class="column is-12-mobile is-4-tablet">
+          <div class="field">
+            <label class="label is-small" for="pantry-search">Search ingredient or location</label>
+            <div class="control">
+              <input
+                id="pantry-search"
+                class="input"
+                type="search"
+                name="q"
+                value="{{ page_result.query }}"
+                placeholder="e.g. Milk, Freezer"
+              >
+            </div>
+          </div>
+        </div>
+
+        <div class="column is-6-mobile is-3-tablet">
+          <div class="field">
+            <label class="label is-small" for="pantry-ingredient">Ingredient</label>
+            <div class="control">
+              <div class="select is-fullwidth">
+                <select id="pantry-ingredient" name="ingredient_id">
+                  <option value="">All ingredients</option>
+                  {% for item in ingredients %}
+                    <option value="{{ item.ingredient_id }}" {% if page_result.ingredient_id == item.ingredient_id %}selected{% endif %}>
+                      {{ item.name }}
+                    </option>
+                  {% endfor %}
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="column is-6-mobile is-2-tablet">
+          <div class="field">
+            <label class="label is-small" for="pantry-location">Location</label>
+            <div class="control">
+              <div class="select is-fullwidth">
+                <select id="pantry-location" name="location">
+                  <option value="">All locations</option>
+                  {% for loc in page_result.locations %}
+                    <option value="{{ loc }}" {% if page_result.location == loc %}selected{% endif %}>{{ loc }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="column is-6-mobile is-3-tablet">
+          <div class="field">
+            <label class="label is-small" for="pantry-status">Status</label>
+            <div class="control">
+              <div class="select is-fullwidth">
+                <select id="pantry-status" name="status">
+                  <option value="">All statuses</option>
+                  {% for st in statuses %}
+                    <option value="{{ st }}" {% if page_result.status == st %}selected{% endif %}>{{ st|capitalize }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="level is-mobile">
+        <div class="level-left">
+          <div class="buttons">
+            <button class="button is-primary" type="submit">Filter</button>
+            <a class="button is-light" href="{{ url_for('pantry.index') }}">Reset</a>
+          </div>
+        </div>
+        <div class="level-right">
+          <div class="field is-horizontal">
+            <div class="field-label is-small"><label class="label" for="pantry-sort">Sort</label></div>
+            <div class="field-body">
+              <div class="select is-small">
+                <select id="pantry-sort" name="sort" onchange="this.form.submit()">
+                  <option value="expiry_asc" {% if page_result.sort == 'expiry_asc' %}selected{% endif %}>Expiry (soonest first)</option>
+                  <option value="expiry_desc" {% if page_result.sort == 'expiry_desc' %}selected{% endif %}>Expiry (latest first)</option>
+                  <option value="ingredient_asc" {% if page_result.sort == 'ingredient_asc' %}selected{% endif %}>Ingredient (A–Z)</option>
+                  <option value="location_asc" {% if page_result.sort == 'location_asc' %}selected{% endif %}>Location (A–Z)</option>
+                  <option value="newest" {% if page_result.sort == 'newest' %}selected{% endif %}>Newest first</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </form>
+
+    {% macro status_tag(status) -%}
+      {% if status == 'available' -%}
+        <span class="tag is-success is-light">Available</span>
+      {%- elif status == 'expiring' -%}
+        <span class="tag is-warning is-light">Expiring soon</span>
+      {%- elif status == 'expired' -%}
+        <span class="tag is-danger is-light">Expired</span>
+      {%- else -%}
+        <span class="tag is-light">Depleted</span>
+      {%- endif %}
+    {%- endmacro %}
+
+    {% if page_result.lots %}
+      <p class="results-meta">Showing {{ page_result.lots|length }} of {{ page_result.total }} pantry lots.</p>
+
+      <div class="table-container desktop-table">
+        <table class="table is-striped is-hoverable is-fullwidth">
+          <thead>
+            <tr>
+              <th>Ingredient</th>
+              <th>Balance</th>
+              <th>Location</th>
+              <th>Expiration</th>
+              <th>Status</th>
+              <th class="has-text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for lot in page_result.lots %}
+              <tr>
+                <td>
+                  <strong>{{ lot.ingredient_name }}</strong>
+                  <div class="is-size-7 has-text-grey">{{ lot.ingredient_category }}</div>
+                </td>
+                <td>
+                  <strong>{{ format_quantity(lot.remaining_quantity) }}</strong>
+                  <span class="has-text-grey">/ {{ format_quantity(lot.initial_quantity) }} {{ lot.unit_symbol }}</span>
+                </td>
+                <td>{{ lot.storage_location }}</td>
+                <td>{{ lot.expiration_date.isoformat() if lot.expiration_date else 'Unknown' }}</td>
+                <td>{{ status_tag(lot.status) }}</td>
+                <td class="has-text-right">
+                  <div class="buttons is-right are-small">
+                    <a class="button is-light" href="{{ url_for('pantry.edit', pantry_item_id=lot.pantry_item_id) }}">Edit</a>
+                    {% if lot.can_delete %}
+                      <form method="post" action="{{ url_for('pantry.delete', pantry_item_id=lot.pantry_item_id) }}" onsubmit="return confirm('Delete this depleted pantry lot?');">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button class="button is-danger is-small" type="submit">Delete</button>
+                      </form>
+                    {% endif %}
+                  </div>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="mobile-cards">
+        {% for lot in page_result.lots %}
+          <article class="box mobile-record-card">
+            <div class="mobile-record-top">
+              <div>
+                <h2 class="title is-6 mb-1">{{ lot.ingredient_name }}</h2>
+                <p class="is-size-7 has-text-grey">{{ lot.storage_location }}</p>
+              </div>
+              {{ status_tag(lot.status) }}
+            </div>
+            <p class="mb-2">
+              <strong>{{ format_quantity(lot.remaining_quantity) }}</strong> / {{ format_quantity(lot.initial_quantity) }} {{ lot.unit_symbol }}
+              · Expires: <strong>{{ lot.expiration_date.isoformat() if lot.expiration_date else 'Unknown' }}</strong>
+            </p>
+            <div class="buttons are-small">
+              <a class="button is-light" href="{{ url_for('pantry.edit', pantry_item_id=lot.pantry_item_id) }}">Edit</a>
+              {% if lot.can_delete %}
+                <form method="post" action="{{ url_for('pantry.delete', pantry_item_id=lot.pantry_item_id) }}" onsubmit="return confirm('Delete this depleted pantry lot?');">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="button is-danger is-small" type="submit">Delete</button>
+                </form>
+              {% endif %}
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+
+      {% if page_result.total_pages > 1 %}
+        <nav class="pagination is-centered mt-5" aria-label="Pantry pagination">
+          {% if page_result.page > 1 %}
+            <a class="pagination-previous" href="{{ url_for('pantry.index', q=page_result.query, ingredient_id=page_result.ingredient_id, location=page_result.location, status=page_result.status, sort=page_result.sort, page=page_result.page - 1) }}">Previous</a>
+          {% else %}
+            <span class="pagination-previous is-disabled">Previous</span>
+          {% endif %}
+          {% if page_result.page < page_result.total_pages %}
+            <a class="pagination-next" href="{{ url_for('pantry.index', q=page_result.query, ingredient_id=page_result.ingredient_id, location=page_result.location, status=page_result.status, sort=page_result.sort, page=page_result.page + 1) }}">Next</a>
+          {% else %}
+            <span class="pagination-next is-disabled">Next</span>
+          {% endif %}
+          <ul class="pagination-list">
+            <li><span class="pagination-link is-current" aria-current="page">Page {{ page_result.page }} of {{ page_result.total_pages }}</span></li>
+          </ul>
+        </nav>
+      {% endif %}
+    {% else %}
+      <div class="box empty-state has-text-centered">
+        <h2 class="title is-5">No pantry lots yet</h2>
+        <p class="mb-4">Record groceries as individual lots to monitor balances and catch expiring food early.</p>
+        <a class="button is-primary" href="{{ url_for('pantry.create') }}">Add your first pantry lot</a>
+      </div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

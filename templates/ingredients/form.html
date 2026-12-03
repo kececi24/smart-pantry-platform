@@ -1,0 +1,93 @@
+{% extends "layout.html" %}
+
+{% block title %}{% if mode == 'edit' %}Edit Ingredient{% else %}Add Ingredient{% endif %}{% endblock %}
+
+{% block content %}
+<section class="section page-section">
+  <div class="container is-max-desktop">
+    <nav class="breadcrumb" aria-label="breadcrumbs">
+      <ul>
+        <li><a href="{{ url_for('ingredients.index') }}">Ingredients</a></li>
+        <li class="is-active"><a href="#" aria-current="page">{% if mode == 'edit' %}Edit {{ ingredient.name }}{% else %}New Ingredient{% endif %}</a></li>
+      </ul>
+    </nav>
+
+    <div class="box form-card">
+      <h1 class="title is-3">{% if mode == 'edit' %}Edit canonical ingredient{% else %}Add canonical ingredient{% endif %}</h1>
+
+      {% if form_error %}
+        <div class="notification is-danger is-light" role="alert">{{ form_error }}</div>
+      {% endif %}
+
+      <form method="post" action="{% if mode == 'edit' %}{{ url_for('ingredients.edit', ingredient_id=ingredient.ingredient_id) }}{% else %}{{ url_for('ingredients.create') }}{% endif %}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+        <div class="field">
+          <label class="label" for="ingredient-name">Canonical name</label>
+          <div class="control">
+            <input
+              id="ingredient-name"
+              class="input {% if field_errors.get('name') %}is-danger{% endif %}"
+              type="text"
+              name="name"
+              maxlength="120"
+              required
+              value="{{ form_data.get('name', '') }}"
+              placeholder="e.g. Greek Yogurt"
+            >
+          </div>
+          {% if field_errors.get('name') %}
+            <p class="help is-danger">{{ field_errors.get('name') }}</p>
+          {% endif %}
+        </div>
+
+        <div class="field">
+          <label class="label" for="ingredient-category">Category</label>
+          <div class="control">
+            <input
+              id="ingredient-category"
+              class="input {% if field_errors.get('category') %}is-danger{% endif %}"
+              type="text"
+              name="category"
+              maxlength="60"
+              required
+              value="{{ form_data.get('category', '') }}"
+              placeholder="e.g. Dairy, Vegetables, Grains"
+            >
+          </div>
+          {% if field_errors.get('category') %}
+            <p class="help is-danger">{{ field_errors.get('category') }}</p>
+          {% endif %}
+        </div>
+
+        <div class="field">
+          <label class="label" for="ingredient-unit">Default measurement unit</label>
+          <div class="control">
+            <div class="select is-fullwidth {% if field_errors.get('default_unit_id') %}is-danger{% endif %}">
+              <select id="ingredient-unit" name="default_unit_id" required>
+                <option value="">Choose a default unit</option>
+                {% for unit in units %}
+                  <option
+                    value="{{ unit.unit_id }}"
+                    {% if form_data.get('default_unit_id') == (unit.unit_id|string) %}selected{% endif %}
+                  >
+                    {{ unit.full_name }} ({{ unit.symbol }}) — {{ unit.measurement_type }}
+                  </option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
+          {% if field_errors.get('default_unit_id') %}
+            <p class="help is-danger">{{ field_errors.get('default_unit_id') }}</p>
+          {% endif %}
+        </div>
+
+        <div class="buttons mt-5">
+          <button class="button is-success" type="submit">{% if mode == 'edit' %}Save changes{% else %}Create ingredient{% endif %}</button>
+          <a class="button is-light" href="{% if mode == 'edit' %}{{ url_for('ingredients.detail', ingredient_id=ingredient.ingredient_id) }}{% else %}{{ url_for('ingredients.index') }}{% endif %}">Cancel</a>
+        </div>
+      </form>
+    </div>
+  </div>
+</section>
+{% endblock %}

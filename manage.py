@@ -1,20 +1,36 @@
-"""Project maintenance and development server commands.
+"""Project maintenance, deterministic seeding, and development server commands.
 
 Examples:
     python manage.py db status
     python manage.py db upgrade
     python manage.py db downgrade
     python manage.py db verify
+    python manage.py seed verify-dry-run
+    python manage.py seed functional --reset
+    python manage.py seed benchmark-pantry --rows 100000
+    python manage.py seed benchmark-recipes --lines 50000
+    python manage.py benchmark pantry --requests 100 --warmup 10
+    python manage.py benchmark recipes --requests 100 --warmup 10
+    python manage.py benchmark explain
     python manage.py run
 """
 
 from __future__ import annotations
 
 import argparse
+from datetime import date
 from pathlib import Path
 import sys
 
 from smart_pantry import create_app
+from smart_pantry.benchmark import (
+    BenchmarkSuiteReport,
+    NFR04_PANTRY_TARGET_P95_MS,
+    NFR05_RECIPE_TARGET_P95_MS,
+    benchmark_pantry_queries,
+    benchmark_recipe_matching_sql,
+    explain_pantry_and_matching_queries,
+)
 from smart_pantry.config import Config
 from smart_pantry.core.database import connect_from_config
 from smart_pantry.core.migration_runner import (
@@ -22,6 +38,15 @@ from smart_pantry.core.migration_runner import (
     discover_migrations,
     downgrade_one,
     upgrade,
+)
+from smart_pantry.seed_generator import (
+    DEFAULT_REFERENCE_DATE,
+    DEFAULT_SEED,
+    generate_functional_dataset,
+    load_functional_dataset,
+    load_pantry_benchmark,
+    load_recipe_benchmark,
+    validate_dataset_integrity,
 )
 
 
@@ -145,6 +170,125 @@ def _run_db_command(action: str) -> int:
     return 0
 
 
+def _run_seed_command(args: argparse.Namespace) -> int:
+    ref_date = date.fromisoformat(args.reference_date)
+    if args.action == "verify-dry-run":
+        dataset = generate_functional_dataset(
+            seed=args.seed,
+            reference_date=ref_date,
+            hash_passwords=False,
+        )
+        issues = validate_dataset_integrity(dataset)
+        for table_name, count in dataset.counts().items():
+            print(f"{table_name}: {count}")
+        if issues:
+            for issue in issues[:20]:
+                print(f"INTEGRITY ERROR: {issue}", file=sys.stderr)
+            return 1
+        print("Integrity verification passed (0 issues).")
+        return 0
+
+    connection = connect_from_config(config_mapping())
+    try:
+        require_supported_mysql(connection)
+        if args.action == "functional":
+            dataset = generate_functional_dataset(
+                seed=args.seed,
+                reference_date=ref_date,
+                hash_passwords=True,
+            )
+            counts = load_functional_dataset(connection, dataset, reset=args.reset)
+            for table_name, count in counts.items():
+                print(f"Loaded {table_name}: {count}")
+        elif args.action == "benchmark-pantry":
+            inserted = load_pantry_benchmark(
+                connection,
+                seed=args.seed,
+                reference_date=ref_date,
+                total_rows=args.rows,
+            )
+            print(f"Loaded benchmark PantryItems rows: {inserted}")
+        elif args.action == "benchmark-recipes":
+            recipes_count, lines_count = load_recipe_benchmark(
+                connection,
+                seed=args.seed,
+                reference_date=ref_date,
+                total_lines=args.lines,
+                lines_per_recipe=args.lines_per_recipe,
+            )
+            print(
+                f"Loaded benchmark Recipes: {recipes_count}, RecipeIngredients: {lines_count}"
+            )
+    finally:
+        connection.close()
+    return 0
+
+
+def _run_benchmark_command(args: argparse.Namespace) -> int:
+    ref_date = date.fromisoformat(args.reference_date)
+    connection = connect_from_config(config_mapping())
+    try:
+        require_supported_mysql(connection)
+        if args.action == "explain":
+            reports = explain_pantry_and_matching_queries(
+                connection, reference_date=ref_date
+            )
+            suite = BenchmarkSuiteReport(
+                title="Smart Pantry Query Plan Inspection (EXPLAIN)",
+                environment={},
+                dataset_counts={},
+                summaries=[],
+                explain_reports=reports,
+            )
+        elif args.action == "pantry":
+            suite = benchmark_pantry_queries(
+                connection,
+                reference_date=ref_date,
+                warmup=args.warmup,
+                requests=args.requests,
+                target_p95_ms=NFR04_PANTRY_TARGET_P95_MS,
+            )
+        elif args.action == "recipes":
+            suite = benchmark_recipe_matching_sql(
+                connection,
+                reference_date=ref_date,
+                warmup=args.warmup,
+                requests=args.requests,
+                target_p95_ms=NFR05_RECIPE_TARGET_P95_MS,
+            )
+        else:
+            pantry_suite = benchmark_pantry_queries(
+                connection,
+                reference_date=ref_date,
+                warmup=args.warmup,
+                requests=args.requests,
+                target_p95_ms=NFR04_PANTRY_TARGET_P95_MS,
+            )
+            recipe_suite = benchmark_recipe_matching_sql(
+                connection,
+                reference_date=ref_date,
+                warmup=args.warmup,
+                requests=args.requests,
+                target_p95_ms=NFR05_RECIPE_TARGET_P95_MS,
+            )
+            suite = BenchmarkSuiteReport(
+                title="Smart Pantry Full Performance Report (NFR-04 & NFR-05)",
+                environment=pantry_suite.environment,
+                dataset_counts=pantry_suite.dataset_counts,
+                summaries=pantry_suite.summaries + recipe_suite.summaries,
+                explain_reports=pantry_suite.explain_reports + recipe_suite.explain_reports,
+            )
+
+        markdown = suite.format_markdown()
+        print(markdown)
+        if args.output:
+            Path(args.output).write_text(markdown, encoding="utf-8")
+            print(f"Wrote benchmark report to {args.output}")
+        return 0 if suite.all_passed else 1
+    finally:
+        connection.close()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Smart Pantry maintenance commands")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -152,6 +296,45 @@ def main() -> int:
     db_parser = subparsers.add_parser("db", help="Database migration and schema commands")
     db_parser.add_argument(
         "action", choices=["status", "upgrade", "downgrade", "verify"]
+    )
+
+    seed_parser = subparsers.add_parser("seed", help="Deterministic dataset seeding")
+    seed_parser.add_argument(
+        "action",
+        choices=["functional", "benchmark-pantry", "benchmark-recipes", "verify-dry-run"],
+    )
+    seed_parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    seed_parser.add_argument(
+        "--reference-date",
+        default=DEFAULT_REFERENCE_DATE.isoformat(),
+        help="ISO YYYY-MM-DD reference date for deterministic expiry and reports.",
+    )
+    seed_parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Clear existing seeded rows before loading functional data.",
+    )
+    seed_parser.add_argument("--rows", type=int, default=100_000)
+    seed_parser.add_argument("--lines", type=int, default=50_000)
+    seed_parser.add_argument("--lines-per-recipe", type=int, default=10)
+
+    bench_parser = subparsers.add_parser(
+        "benchmark", help="Performance benchmarking and EXPLAIN query-plan inspection"
+    )
+    bench_parser.add_argument(
+        "action", choices=["pantry", "recipes", "all", "explain"]
+    )
+    bench_parser.add_argument(
+        "--reference-date",
+        default=DEFAULT_REFERENCE_DATE.isoformat(),
+        help="ISO YYYY-MM-DD reference date matching the seeded dataset.",
+    )
+    bench_parser.add_argument("--warmup", type=int, default=10)
+    bench_parser.add_argument("--requests", type=int, default=100)
+    bench_parser.add_argument(
+        "--output",
+        default=None,
+        help="Optional path to write the Markdown performance/EXPLAIN report.",
     )
 
     run_parser = subparsers.add_parser("run", help="Start the Flask development server")
@@ -167,6 +350,10 @@ def main() -> int:
     args = parser.parse_args()
     if args.command == "db":
         return _run_db_command(args.action)
+    if args.command == "seed":
+        return _run_seed_command(args)
+    if args.command == "benchmark":
+        return _run_benchmark_command(args)
 
     application = create_app()
     debug = application.config["DEBUG"] if args.debug is None else args.debug

@@ -1,0 +1,182 @@
+{% extends "layout.html" %}
+
+{% block title %}Ingredient Catalog{% endblock %}
+
+{% block content %}
+<section class="section page-section">
+  <div class="container is-max-desktop">
+    <div class="page-header">
+      <div>
+        <p class="eyebrow-text">Canonical Catalog</p>
+        <h1 class="title is-3">Ingredients</h1>
+        <p class="subtitle is-6">Browse canonical grocery ingredients, categories, and default measurement units.</p>
+      </div>
+      <div class="buttons">
+        <a class="button is-link is-light" href="{{ url_for('ingredients.units_index') }}">Measurement units</a>
+        {% if current_user() and current_user().role == 'admin' %}
+          <a class="button is-primary" href="{{ url_for('ingredients.create') }}">Add ingredient</a>
+        {% endif %}
+      </div>
+    </div>
+
+    <form class="box filter-panel" method="get" action="{{ url_for('ingredients.index') }}">
+      <div class="columns is-multiline is-vcentered">
+        <div class="column is-12-mobile is-4-tablet">
+          <div class="field">
+            <label class="label is-small" for="catalog-search">Search name or category</label>
+            <div class="control">
+              <input
+                id="catalog-search"
+                class="input"
+                type="search"
+                name="q"
+                value="{{ page_result.query }}"
+                placeholder="e.g. Milk, Lentils, Dairy"
+              >
+            </div>
+          </div>
+        </div>
+
+        <div class="column is-6-mobile is-3-tablet">
+          <div class="field">
+            <label class="label is-small" for="catalog-category">Category</label>
+            <div class="control">
+              <div class="select is-fullwidth">
+                <select id="catalog-category" name="category">
+                  <option value="">All categories</option>
+                  {% for cat in page_result.categories %}
+                    <option value="{{ cat }}" {% if cat == page_result.category %}selected{% endif %}>{{ cat }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="column is-6-mobile is-2-tablet">
+          <div class="field">
+            <label class="label is-small" for="catalog-dimension">Dimension</label>
+            <div class="control">
+              <div class="select is-fullwidth">
+                <select id="catalog-dimension" name="measurement_type">
+                  <option value="">Any</option>
+                  {% for mtype in measurement_types %}
+                    <option value="{{ mtype }}" {% if mtype == page_result.measurement_type %}selected{% endif %}>{{ mtype|capitalize }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="column is-12-mobile is-3-tablet">
+          <div class="field">
+            <label class="label is-small" for="catalog-sort">Sort by</label>
+            <div class="control">
+              <div class="select is-fullwidth">
+                <select id="catalog-sort" name="sort">
+                  <option value="name_asc" {% if page_result.sort == 'name_asc' %}selected{% endif %}>Name (A–Z)</option>
+                  <option value="name_desc" {% if page_result.sort == 'name_desc' %}selected{% endif %}>Name (Z–A)</option>
+                  <option value="category_asc" {% if page_result.sort == 'category_asc' %}selected{% endif %}>Category (A–Z)</option>
+                  <option value="category_desc" {% if page_result.sort == 'category_desc' %}selected{% endif %}>Category (Z–A)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="buttons">
+        <button class="button is-primary" type="submit">Apply filters</button>
+        <a class="button is-light" href="{{ url_for('ingredients.index') }}">Reset</a>
+      </div>
+    </form>
+
+    {% if page_result.items %}
+      <p class="results-meta">Showing {{ page_result.items|length }} of {{ page_result.total }} canonical ingredients.</p>
+
+      <div class="table-container desktop-table">
+        <table class="table is-striped is-hoverable is-fullwidth">
+          <thead>
+            <tr>
+              <th>Ingredient</th>
+              <th>Category</th>
+              <th>Default unit</th>
+              <th>Dimension</th>
+              <th class="has-text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in page_result.items %}
+              <tr>
+                <td>
+                  <a class="has-text-weight-semibold" href="{{ url_for('ingredients.detail', ingredient_id=item.ingredient_id) }}">
+                    {{ item.name }}
+                  </a>
+                </td>
+                <td><span class="tag is-light">{{ item.category }}</span></td>
+                <td>{{ item.default_unit_name }} ({{ item.default_unit_symbol }})</td>
+                <td><span class="tag is-info is-light">{{ item.measurement_type|capitalize }}</span></td>
+                <td class="has-text-right">
+                  <div class="buttons is-right are-small">
+                    <a class="button is-link is-light" href="{{ url_for('ingredients.detail', ingredient_id=item.ingredient_id) }}">Details</a>
+                    {% if current_user() and current_user().role == 'admin' %}
+                      <a class="button is-light" href="{{ url_for('ingredients.edit', ingredient_id=item.ingredient_id) }}">Edit</a>
+                    {% endif %}
+                  </div>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="mobile-cards">
+        {% for item in page_result.items %}
+          <article class="box mobile-record-card">
+            <div class="mobile-record-top">
+              <h2 class="title is-6 mb-1">
+                <a href="{{ url_for('ingredients.detail', ingredient_id=item.ingredient_id) }}">{{ item.name }}</a>
+              </h2>
+              <span class="tag is-info is-light">{{ item.measurement_type|capitalize }}</span>
+            </div>
+            <p class="is-size-7 has-text-grey mb-2">
+              Category: <strong>{{ item.category }}</strong> · Default unit: <strong>{{ item.default_unit_symbol }}</strong>
+            </p>
+            <div class="buttons are-small">
+              <a class="button is-link is-light" href="{{ url_for('ingredients.detail', ingredient_id=item.ingredient_id) }}">Details</a>
+              {% if current_user() and current_user().role == 'admin' %}
+                <a class="button is-light" href="{{ url_for('ingredients.edit', ingredient_id=item.ingredient_id) }}">Edit</a>
+              {% endif %}
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+
+      {% if page_result.total_pages > 1 %}
+        <nav class="pagination is-centered mt-5" aria-label="Catalog pagination">
+          {% if page_result.page > 1 %}
+            <a class="pagination-previous" href="{{ url_for('ingredients.index', q=page_result.query, category=page_result.category, measurement_type=page_result.measurement_type, sort=page_result.sort, page=page_result.page - 1) }}">Previous</a>
+          {% else %}
+            <span class="pagination-previous is-disabled">Previous</span>
+          {% endif %}
+          {% if page_result.page < page_result.total_pages %}
+            <a class="pagination-next" href="{{ url_for('ingredients.index', q=page_result.query, category=page_result.category, measurement_type=page_result.measurement_type, sort=page_result.sort, page=page_result.page + 1) }}">Next</a>
+          {% else %}
+            <span class="pagination-next is-disabled">Next</span>
+          {% endif %}
+          <ul class="pagination-list">
+            <li><span class="pagination-link is-current" aria-current="page">Page {{ page_result.page }} of {{ page_result.total_pages }}</span></li>
+          </ul>
+        </nav>
+      {% endif %}
+    {% else %}
+      <div class="box empty-state has-text-centered">
+        <h2 class="title is-5">No matching ingredients found</h2>
+        <p class="mb-4">Try clearing your search filters or checking another category.</p>
+        <a class="button is-light" href="{{ url_for('ingredients.index') }}">Clear filters</a>
+      </div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}
