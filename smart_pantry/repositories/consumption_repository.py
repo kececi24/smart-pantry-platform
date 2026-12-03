@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 import uuid
@@ -64,6 +65,12 @@ def _event_from_row(row, deductions=()) -> ConsumptionEvent:
         consumed_at=row["consumed_at"],
         deductions=tuple(deductions),
     )
+
+
+@dataclass(frozen=True)
+class _FifoAllocation:
+    pantry_item_id: int
+    quantity: Decimal
 
 
 class ConsumptionRepository:
@@ -230,6 +237,117 @@ class ConsumptionRepository:
                 remaining_quantity=_decimal(row["remaining_quantity"]),
                 expiration_date=row["expiration_date"],
                 created_at=row["created_at"],
+            )
+            for row in rows
+        ]
+
+    @staticmethod
+    def fifo_allocations(
+        connection,
+        user_id: uuid.UUID,
+        locked_lot_ids: list[int] | tuple[int, ...],
+        requirements: list[tuple[int, str, Decimal]]
+        | tuple[tuple[int, str, Decimal], ...],
+        *,
+        current_date: date,
+        restoring_event_id: int | None = None,
+    ) -> list[_FifoAllocation]:
+        """Allocate requirements from already-locked lots using MySQL windows."""
+        locked_lot_ids = tuple(sorted(set(locked_lot_ids)))
+        requirements = tuple(requirements)
+        if not locked_lot_ids or not requirements:
+            return []
+
+        requirement_rows = " UNION ALL ".join(
+            [
+                "SELECT %s AS ingredient_id, "
+                "CAST(%s AS CHAR(16)) AS measurement_type, "
+                "CAST(%s AS DECIMAL(30,12)) AS required_base_quantity"
+            ]
+            + [
+                "SELECT %s, CAST(%s AS CHAR(16)), CAST(%s AS DECIMAL(30,12))"
+                for _ in requirements[1:]
+            ]
+        )
+        lot_placeholders = ", ".join(["%s"] * len(locked_lot_ids))
+        params: list[object] = []
+        for ingredient_id, measurement_type, required_base_quantity in requirements:
+            params.extend(
+                (ingredient_id, measurement_type, required_base_quantity)
+            )
+        params.extend(
+            (
+                restoring_event_id,
+                uuid_to_db(user_id),
+                *locked_lot_ids,
+                current_date,
+            )
+        )
+
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"""
+                WITH requirements AS (
+                    {requirement_rows}
+                ),
+                eligible_lots AS (
+                    SELECT p.pantry_item_id, p.ingredient_id,
+                           p.created_at, u.base_multiplier,
+                           r.required_base_quantity,
+                           p.remaining_quantity
+                               + COALESCE(old_ci.quantity_deducted, 0)
+                                   AS restored_quantity,
+                           (p.remaining_quantity
+                               + COALESCE(old_ci.quantity_deducted, 0))
+                               * u.base_multiplier AS available_base
+                    FROM PantryItems p
+                    JOIN Units u ON u.unit_id = p.unit_id
+                    JOIN requirements r
+                      ON r.ingredient_id = p.ingredient_id
+                     AND r.measurement_type = u.measurement_type
+                    LEFT JOIN ConsumptionItems old_ci
+                      ON old_ci.pantry_item_id = p.pantry_item_id
+                     AND old_ci.event_id = %s
+                    WHERE p.user_id = %s
+                      AND p.pantry_item_id IN ({lot_placeholders})
+                      AND (p.expiration_date IS NULL OR p.expiration_date >= %s)
+                      AND p.remaining_quantity
+                              + COALESCE(old_ci.quantity_deducted, 0) > 0
+                ),
+                ranked_lots AS (
+                    SELECT eligible_lots.*,
+                           COALESCE(
+                               SUM(available_base) OVER (
+                                   PARTITION BY ingredient_id
+                                   ORDER BY created_at, pantry_item_id
+                                   ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                               ),
+                               0
+                           ) AS prior_base
+                    FROM eligible_lots
+                ),
+                allocated_lots AS (
+                    SELECT ranked_lots.*,
+                           LEAST(
+                               available_base,
+                               GREATEST(required_base_quantity - prior_base, 0)
+                           ) AS allocated_base
+                    FROM ranked_lots
+                )
+                SELECT pantry_item_id,
+                       ROUND(allocated_base / base_multiplier, 6) AS quantity
+                FROM allocated_lots
+                WHERE allocated_base > 0
+                ORDER BY ingredient_id, created_at, pantry_item_id
+                """,
+                tuple(params),
+            )
+            rows = cursor.fetchall()
+
+        return [
+            _FifoAllocation(
+                pantry_item_id=int(row["pantry_item_id"]),
+                quantity=_decimal(row["quantity"]),
             )
             for row in rows
         ]

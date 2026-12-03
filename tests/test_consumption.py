@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import datetime
 from decimal import Decimal
 import os
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import uuid
 
 from smart_pantry.config import Config
@@ -20,9 +20,6 @@ from smart_pantry.core.errors import (
 )
 from smart_pantry.core.identifiers import new_uuid7, uuid_to_db
 from smart_pantry.models.consumption import (
-    ConsumptionDeduction,
-    PantryLotForConsumption,
-    UnitInfo,
     month_bounds,
     validate_history_filters,
     validate_positive_quantity,
@@ -32,8 +29,6 @@ from smart_pantry.repositories.consumption_repository import ConsumptionReposito
 from smart_pantry.repositories.user_repository import UserRepository
 from smart_pantry.services.consumption_service import (
     ConsumptionService,
-    _allocate_fifo,
-    _direct_need,
 )
 
 
@@ -95,42 +90,32 @@ class ConsumptionValidationTests(unittest.TestCase):
                 with self.assertRaises(ValidationError):
                     month_bounds(year, month)
 
-    def test_fifo_allocation_restores_old_effects_and_skips_expired_lots(self):
-        grams = UnitInfo(1, "g", "mass", Decimal("1"))
-        lots = [
-            PantryLotForConsumption(
-                3, 1, "Rice", grams, Decimal("20"), Decimal("20"),
-                date(2025, 1, 1), datetime(2025, 1, 1),
-            ),
-            PantryLotForConsumption(
-                1, 1, "Rice", grams, Decimal("5"), Decimal("1"),
-                date(2099, 1, 1), datetime(2026, 1, 1),
-            ),
-            PantryLotForConsumption(
-                2, 1, "Rice", grams, Decimal("5"), Decimal("5"),
-                None, datetime(2026, 1, 2),
-            ),
+    def test_fifo_repository_uses_parameterized_window_query(self):
+        cursor = MagicMock()
+        cursor.__enter__.return_value = cursor
+        cursor.fetchall.return_value = [
+            {"pantry_item_id": 10, "quantity": Decimal("2.500000")}
         ]
-        old = (
-            ConsumptionDeduction(1, 1, "Rice", 1, "g", Decimal("4")),
-        )
-        needs = _direct_need(
-            ingredient_id=1,
-            ingredient_name="Rice",
-            quantity=Decimal("7"),
-            unit=grams,
-        )
-        balances, allocations = _allocate_fifo(
-            lots,
-            needs,
-            current_date=date(2026, 1, 10),
-            old_deductions=old,
-        )
-        self.assertEqual(allocations, [(1, Decimal("5.000000")), (2, Decimal("2.000000"))])
-        self.assertEqual(balances[1], Decimal("0.000000"))
-        self.assertEqual(balances[2], Decimal("3.000000"))
-        self.assertEqual(balances[3], Decimal("20"))
+        connection = MagicMock()
+        connection.cursor.return_value = cursor
+        user_id = uuid.uuid4()
 
+        allocations = ConsumptionRepository.fifo_allocations(
+            connection,
+            user_id,
+            (10, 11),
+            ((1, "mass", Decimal("2.5")),),
+            current_date=datetime(2026, 1, 1).date(),
+        )
+
+        sql, params = cursor.execute.call_args.args
+        self.assertIn("SUM(available_base) OVER", sql)
+        self.assertIn("PARTITION BY ingredient_id", sql)
+        self.assertIn("ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING", sql)
+        self.assertNotIn(str(user_id), sql)
+        self.assertIn(uuid_to_db(user_id), params)
+        self.assertEqual(allocations[0].pantry_item_id, 10)
+        self.assertEqual(allocations[0].quantity, Decimal("2.500000"))
 
 @unittest.skipUnless(
     os.getenv("RUN_MYSQL_TESTS") == "1",
@@ -244,6 +229,13 @@ class LiveConsumptionTests(unittest.TestCase):
             return Decimal(cursor.fetchone()["remaining_quantity"])
 
     def test_cooking_allocates_fifo_across_compatible_units(self):
+        other_user = self._create_user()
+        foreign_lot = self._create_lot(
+            quantity="1000",
+            unit_id=1,
+            created_at="2024-01-01 10:00:00",
+            user_id=other_user,
+        )
         old_kg = self._create_lot(quantity="0.5", unit_id=2)
         newer_g = self._create_lot(
             quantity="400", unit_id=1, created_at="2026-01-02 10:00:00"
@@ -269,6 +261,7 @@ class LiveConsumptionTests(unittest.TestCase):
         self.assertEqual(self._remaining(old_kg), Decimal("0.000000"))
         self.assertEqual(self._remaining(newer_g), Decimal("150.000000"))
         self.assertEqual(self._remaining(expired), Decimal("1000.000000"))
+        self.assertEqual(self._remaining(foreign_lot), Decimal("1000.000000"))
 
     def test_failure_and_insufficient_stock_roll_back_every_change(self):
         lot_id = self._create_lot(quantity="10")
@@ -374,6 +367,41 @@ class LiveConsumptionTests(unittest.TestCase):
                 self.connection, self.user_id, event.event_id
             )
         )
+
+    def test_cooking_correction_restores_then_reallocates_with_fifo_sql(self):
+        oldest = self._create_lot(quantity="5")
+        newer = self._create_lot(
+            quantity="11", created_at="2026-01-02 10:00:00"
+        )
+        expired = self._create_lot(
+            quantity="100",
+            created_at="2025-01-01 10:00:00",
+            expiration_date="2025-01-02",
+        )
+        recipe_id = self._create_recipe(required_quantity="8", base_servings=1)
+
+        event = ConsumptionService.record_cooking(
+            self.user_id, recipe_id, 1, connection=self.connection
+        )
+        self.assertEqual(
+            [(line.pantry_item_id, line.quantity_deducted) for line in event.deductions],
+            [(oldest, Decimal("5.000000")), (newer, Decimal("3.000000"))],
+        )
+
+        corrected = ConsumptionService.correct_cooking(
+            event.event_id,
+            self.user_id,
+            recipe_id,
+            2,
+            connection=self.connection,
+        )
+        self.assertEqual(
+            [(line.pantry_item_id, line.quantity_deducted) for line in corrected.deductions],
+            [(oldest, Decimal("5.000000")), (newer, Decimal("11.000000"))],
+        )
+        self.assertEqual(self._remaining(oldest), Decimal("0.000000"))
+        self.assertEqual(self._remaining(newer), Decimal("0.000000"))
+        self.assertEqual(self._remaining(expired), Decimal("100.000000"))
 
     def test_history_is_owner_scoped_and_monthly_report_is_not_multiplied(self):
         self._create_lot(quantity="1000")

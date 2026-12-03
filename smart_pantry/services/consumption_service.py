@@ -120,46 +120,51 @@ def _raise_shortages(shortages: list[tuple[_RequirementNeed, Decimal]]) -> None:
     )
 
 
-def _allocate_fifo(
+def _allocate_fifo_with_sql(
+    connection,
+    user_id: uuid.UUID,
     lots: list[PantryLotForConsumption],
     needs: dict[int, _RequirementNeed],
     *,
     current_date: date,
     old_deductions=(),
+    restoring_event_id: int | None = None,
 ) -> tuple[dict[int, Decimal], list[tuple[int, Decimal]]]:
-    """Restore old effects in memory, then allocate replacement quantities FIFO."""
+    """Restore old effects and apply FIFO allocations calculated by MySQL."""
     remaining = _restored_remaining(lots, old_deductions)
-    allocations: list[tuple[int, Decimal]] = []
-    shortages: list[tuple[_RequirementNeed, Decimal]] = []
+    lot_by_id = {lot.pantry_item_id: lot for lot in lots}
+    sql_allocations = ConsumptionRepository.fifo_allocations(
+        connection,
+        user_id,
+        tuple(lot_by_id),
+        tuple(
+            (need.ingredient_id, need.measurement_type, need.base_quantity)
+            for need in needs.values()
+        ),
+        current_date=current_date,
+        restoring_event_id=restoring_event_id,
+    )
 
-    for ingredient_id in sorted(needs):
-        need = needs[ingredient_id]
-        unmet_base = need.base_quantity
-        for lot in lots:
-            if lot.ingredient_id != ingredient_id:
-                continue
-            if lot.unit.measurement_type != need.measurement_type:
-                continue
-            if lot.expiration_date is not None and lot.expiration_date < current_date:
-                continue
-            available_quantity = remaining[lot.pantry_item_id]
-            if available_quantity <= 0:
-                continue
-            available_base = available_quantity * lot.unit.base_multiplier
-            take_base = min(unmet_base, available_base)
-            take_quantity = (take_base / lot.unit.base_multiplier).quantize(
-                QUANTITY_SCALE, rounding=ROUND_HALF_UP
-            )
-            take_quantity = min(take_quantity, available_quantity)
-            if take_quantity <= 0:
-                continue
-            remaining[lot.pantry_item_id] = available_quantity - take_quantity
-            allocations.append((lot.pantry_item_id, take_quantity))
-            unmet_base -= take_quantity * lot.unit.base_multiplier
-            if unmet_base <= 0:
-                break
-        if unmet_base > 0:
-            shortages.append((need, unmet_base))
+    allocations: list[tuple[int, Decimal]] = []
+    allocated_base = {ingredient_id: Decimal("0") for ingredient_id in needs}
+    for allocation in sql_allocations:
+        lot = lot_by_id.get(allocation.pantry_item_id)
+        if lot is None or allocation.quantity <= 0:
+            raise ConflictError("FIFO allocation returned an invalid pantry lot.")
+        final_quantity = remaining[lot.pantry_item_id] - allocation.quantity
+        if final_quantity < 0:
+            raise ConflictError("FIFO allocation exceeds the available pantry stock.")
+        remaining[lot.pantry_item_id] = final_quantity
+        allocated_base[lot.ingredient_id] += (
+            allocation.quantity * lot.unit.base_multiplier
+        )
+        allocations.append((lot.pantry_item_id, allocation.quantity))
+
+    shortages = [
+        (need, need.base_quantity - allocated_base[ingredient_id])
+        for ingredient_id, need in needs.items()
+        if allocated_base[ingredient_id] < need.base_quantity
+    ]
 
     if shortages:
         _raise_shortages(shortages)
@@ -207,8 +212,8 @@ class ConsumptionService:
             lots = ConsumptionRepository.lock_candidate_lots(
                 conn, user_id, tuple(needs), current_date=today
             )
-            balances, allocations = _allocate_fifo(
-                lots, needs, current_date=today
+            balances, allocations = _allocate_fifo_with_sql(
+                conn, user_id, lots, needs, current_date=today
             )
             _persist_balances(conn, user_id, lots, balances)
             event_id = ConsumptionRepository.insert_event(
@@ -262,8 +267,8 @@ class ConsumptionService:
             lots = ConsumptionRepository.lock_candidate_lots(
                 conn, user_id, (checked_ingredient_id,), current_date=today
             )
-            balances, allocations = _allocate_fifo(
-                lots, needs, current_date=today
+            balances, allocations = _allocate_fifo_with_sql(
+                conn, user_id, lots, needs, current_date=today
             )
             _persist_balances(conn, user_id, lots, balances)
             event_id = ConsumptionRepository.insert_event(
@@ -317,11 +322,14 @@ class ConsumptionService:
                 current_date=today,
                 include_lot_ids=old_lot_ids,
             )
-            balances, allocations = _allocate_fifo(
+            balances, allocations = _allocate_fifo_with_sql(
+                conn,
+                user_id,
                 lots,
                 needs,
                 current_date=today,
                 old_deductions=old_deductions,
+                restoring_event_id=checked_event_id,
             )
             _persist_balances(conn, user_id, lots, balances)
             ConsumptionRepository.update_event_header(
@@ -400,11 +408,14 @@ class ConsumptionService:
                     item.pantry_item_id for item in old_deductions
                 ),
             )
-            balances, allocations = _allocate_fifo(
+            balances, allocations = _allocate_fifo_with_sql(
+                conn,
+                user_id,
                 lots,
                 needs,
                 current_date=today,
                 old_deductions=old_deductions,
+                restoring_event_id=checked_event_id,
             )
             _persist_balances(conn, user_id, lots, balances)
             ConsumptionRepository.update_event_header(
