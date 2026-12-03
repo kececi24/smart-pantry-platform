@@ -22,9 +22,16 @@
             Keep track of every ingredient, catch food before it expires, and
             discover recipes that fit your pantry—not the other way around.
           </p>
-          <div class="hero-actions" aria-label="Account actions coming soon">
-            <span class="button button-primary is-medium" aria-disabled="true">Start organizing</span>
-            <span class="button button-secondary is-medium" aria-disabled="true">I already have an account</span>
+          <div class="hero-actions">
+            {% if current_user() %}
+              <a class="button button-primary is-medium" href="{{ url_for('auth.account') }}">Account &amp; preferences</a>
+              {% if current_user().role == 'admin' %}
+                <a class="button button-secondary is-medium" href="{{ url_for('admin.users_index') }}">Manage accounts</a>
+              {% endif %}
+            {% else %}
+              <a class="button button-primary is-medium" href="{{ url_for('auth.register') }}">Start organizing</a>
+              <a class="button button-secondary is-medium" href="{{ url_for('auth.login') }}">I already have an account</a>
+            {% endif %}
           </div>
           <p class="hero-assurance">
             <span aria-hidden="true">✓</span>

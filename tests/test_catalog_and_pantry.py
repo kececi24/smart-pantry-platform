@@ -8,18 +8,12 @@ from decimal import Decimal
 import unittest
 import uuid
 
-from catalog_repository import (
-    INGREDIENT_SORT_CLAUSES,
-    IngredientReferenceCounts,
-    IngredientRepository,
-    UnitReferenceCounts,
-    UnitRepository,
-)
-from catalog_service import CatalogService
-from config import TestConfig
-from errors import ConflictError, NotFoundError, ValidationError
-from identifiers import new_uuid7
-from pantry_domain import (
+from smart_pantry import create_app
+from smart_pantry.config import TestConfig
+from smart_pantry.core.errors import ConflictError, NotFoundError, ValidationError
+from smart_pantry.core.identifiers import new_uuid7
+from smart_pantry.core.security import AuthenticatedUser, create_access_token
+from smart_pantry.models.pantry import (
     Ingredient,
     IngredientCommand,
     PantryLot,
@@ -31,10 +25,20 @@ from pantry_domain import (
     convert_quantity,
     format_quantity,
 )
-from pantry_repository import LotProtectionState, PANTRY_SORT_CLAUSES, PantryRepository
-from pantry_service import PantryService
-from security import AuthenticatedUser, create_access_token
-from server import create_app
+from smart_pantry.repositories.catalog_repository import (
+    INGREDIENT_SORT_CLAUSES,
+    IngredientReferenceCounts,
+    IngredientRepository,
+    UnitReferenceCounts,
+    UnitRepository,
+)
+from smart_pantry.repositories.pantry_repository import (
+    LotProtectionState,
+    PANTRY_SORT_CLAUSES,
+    PantryRepository,
+)
+from smart_pantry.services.catalog_service import CatalogService
+from smart_pantry.services.pantry_service import PantryService
 
 
 # ---------------------------------------------------------------------------

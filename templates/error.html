@@ -13,7 +13,12 @@
           <p class="help">Reference ID: <code>{{ correlation_id }}</code></p>
         {% endif %}
         <div class="buttons mt-5">
-          <a class="button is-primary" href="{{ url_for('home_page') }}">Back to home</a>
+          {% if status_code == 401 %}
+            <a class="button is-primary" href="{{ url_for('auth.login') }}">Sign in</a>
+            <a class="button is-light" href="{{ url_for('home_page') }}">Back to home</a>
+          {% else %}
+            <a class="button is-primary" href="{{ url_for('home_page') }}">Back to home</a>
+          {% endif %}
         </div>
       </div>
     </div>

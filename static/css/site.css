@@ -781,6 +781,47 @@ button:focus-visible {
   }
 }
 
+.auth-section {
+  padding-block: 3rem;
+}
+
+.auth-card,
+.account-card {
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  box-shadow: var(--shadow-soft);
+}
+
+.danger-card {
+  border-color: rgba(241, 70, 104, 0.35);
+}
+
+.dietary-tag-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 0.6rem;
+}
+
+.tag-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.55rem;
+  background: var(--blue-50);
+}
+
+@media screen and (max-width: 640px) {
+  .account-header {
+    align-items: flex-start;
+  }
+
+  .dietary-tag-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Catalog and pantry module views (responsive at 360px and desktop) */
 .page-section {
   padding-block: 2.25rem 3.5rem;
@@ -806,9 +847,53 @@ button:focus-visible {
 
 .filter-panel,
 .form-card,
-.empty-state {
+.empty-state,
+.summary-panel {
   border: 1px solid var(--border);
   box-shadow: var(--shadow-soft);
+}
+
+.pantry-status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 1.25rem;
+}
+
+.pantry-status-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.85rem;
+  background: var(--white);
+  box-shadow: var(--shadow-soft);
+  color: var(--ink);
+  text-decoration: none;
+  transition: border-color 150ms ease, transform 150ms ease;
+}
+
+.pantry-status-card:hover {
+  border-color: var(--blue-600);
+  color: var(--ink);
+  transform: translateY(-1px);
+}
+
+.pantry-status-card.is-active {
+  border-color: var(--blue-600);
+  background: var(--blue-50);
+}
+
+.pantry-status-card strong {
+  font-size: 1.45rem;
+  line-height: 1.1;
+}
+
+.pantry-status-card .status-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--ink-soft);
 }
 
 .results-meta {

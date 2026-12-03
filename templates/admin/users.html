@@ -1,0 +1,125 @@
+{% extends "layout.html" %}
+{% from "_form_macros.html" import csrf_field %}
+
+{% block title %}Admin — Accounts{% endblock %}
+
+{% block content %}
+  <section class="section">
+    <div class="container is-max-desktop">
+      <div class="level mb-5">
+        <div class="level-left">
+          <div>
+            <h1 class="title is-3 mb-1">Account Administration</h1>
+            <p class="subtitle is-6">
+              Manage account active states and roles ({{ total_users }} total accounts).
+            </p>
+          </div>
+        </div>
+        <div class="level-right">
+          <a class="button is-light" href="{{ url_for('auth.account') }}">Back to my account</a>
+        </div>
+      </div>
+
+      {% if users %}
+        <div class="box">
+          <div class="table-container">
+            <table class="table is-striped is-hoverable is-fullwidth">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>E-mail</th>
+                  <th>Role</th>
+                  <th>Status</th>
+                  <th>Token v.</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for u in users %}
+                  {% set is_self = (u.user_id == acting_admin_id) %}
+                  <tr>
+                    <td>{{ u.full_name }}</td>
+                    <td>{{ u.normalized_email }}</td>
+                    <td>
+                      <span class="tag {% if u.role == 'admin' %}is-info is-light{% else %}is-light{% endif %}">
+                        {{ u.role|capitalize }}
+                      </span>
+                    </td>
+                    <td>
+                      <span class="tag {% if u.is_active %}is-success is-light{% else %}is-danger is-light{% endif %}">
+                        {% if u.is_active %}Active{% else %}Disabled{% endif %}
+                      </span>
+                    </td>
+                    <td>{{ u.token_version }}</td>
+                    <td>
+                      {% if is_self %}
+                        <span class="tag is-light">Current admin</span>
+                      {% else %}
+                        <div class="buttons are-small">
+                          <form
+                            method="post"
+                            action="{{ url_for('admin.update_user_status', user_id=u.user_id) }}"
+                          >
+                            {{ csrf_field() }}
+                            <input type="hidden" name="is_active" value="{{ '0' if u.is_active else '1' }}">
+                            <button
+                              class="button {% if u.is_active %}is-danger is-light{% else %}is-success is-light{% endif %}"
+                              type="submit"
+                            >
+                              {% if u.is_active %}Disable{% else %}Enable{% endif %}
+                            </button>
+                          </form>
+
+                          <form
+                            method="post"
+                            action="{{ url_for('admin.update_user_status', user_id=u.user_id) }}"
+                          >
+                            {{ csrf_field() }}
+                            <input
+                              type="hidden"
+                              name="role"
+                              value="{{ 'member' if u.role == 'admin' else 'admin' }}"
+                            >
+                            <button class="button is-link is-light" type="submit">
+                              {% if u.role == 'admin' %}Set member{% else %}Make admin{% endif %}
+                            </button>
+                          </form>
+                        </div>
+                      {% endif %}
+                    </td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+
+          {% if total_pages > 1 %}
+            <nav class="pagination is-small mt-4" aria-label="Account list pagination">
+              {% if page > 1 %}
+                <a
+                  class="pagination-previous"
+                  href="{{ url_for('admin.users_index', page=page - 1) }}"
+                >
+                  Previous
+                </a>
+              {% endif %}
+              {% if page < total_pages %}
+                <a
+                  class="pagination-next"
+                  href="{{ url_for('admin.users_index', page=page + 1) }}"
+                >
+                  Next
+                </a>
+              {% endif %}
+              <ul class="pagination-list">
+                <li><span class="pagination-link is-current">Page {{ page }} of {{ total_pages }}</span></li>
+              </ul>
+            </nav>
+          {% endif %}
+        </div>
+      {% else %}
+        <div class="notification is-info is-light">No accounts found.</div>
+      {% endif %}
+    </div>
+  </section>
+{% endblock %}

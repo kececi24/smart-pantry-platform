@@ -19,10 +19,10 @@ import random
 from typing import Iterator
 import uuid
 
-from identifiers import uuid_to_db
-from pantry_domain import QUANTITY_QUANTUM
-from security import hash_password
-from seed_data import (
+from smart_pantry.core.identifiers import uuid_to_db
+from smart_pantry.core.security import hash_password
+from smart_pantry.models.pantry import QUANTITY_QUANTUM
+from smart_pantry.seed_data import (
     CURATED_INGREDIENTS,
     INGREDIENTS_BY_ID,
     MODERATION_REASONS,

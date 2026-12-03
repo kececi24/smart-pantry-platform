@@ -6,9 +6,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 import uuid
 
-from errors import ConflictError, ValidationError
-from identifiers import uuid_from_db, uuid_to_db
-from pantry_domain import (
+from smart_pantry.core.errors import ConflictError, ValidationError
+from smart_pantry.core.identifiers import uuid_from_db, uuid_to_db
+from smart_pantry.models.pantry import (
     ALLOWED_MEASUREMENT_TYPES,
     Ingredient,
     IngredientCommand,

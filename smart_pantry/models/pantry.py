@@ -12,7 +12,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Mapping
 import uuid
 
-from errors import ValidationError
+from smart_pantry.core.errors import ValidationError
 
 
 ALLOWED_MEASUREMENT_TYPES: tuple[str, ...] = ("mass", "volume", "count")

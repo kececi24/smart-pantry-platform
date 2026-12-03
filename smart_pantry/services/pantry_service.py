@@ -9,16 +9,16 @@ import math
 from typing import Callable
 import uuid
 
-from catalog_repository import IngredientRepository, UnitRepository
-from database import get_db, transaction
-from errors import ConflictError, NotFoundError, ValidationError
-from pantry_domain import (
+from smart_pantry.core.database import get_db, transaction
+from smart_pantry.core.errors import ConflictError, NotFoundError, ValidationError
+from smart_pantry.models.pantry import (
     LOT_STATUSES,
     PantryLot,
     PantryLotCommand,
     format_quantity,
 )
-from pantry_repository import PANTRY_SORT_CLAUSES, PantryRepository
+from smart_pantry.repositories.catalog_repository import IngredientRepository, UnitRepository
+from smart_pantry.repositories.pantry_repository import PANTRY_SORT_CLAUSES, PantryRepository
 
 
 @dataclass(frozen=True)

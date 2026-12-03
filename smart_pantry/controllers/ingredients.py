@@ -13,15 +13,15 @@ from flask import (
     url_for,
 )
 
-from catalog_service import CatalogService
-from errors import ConflictError, ValidationError, wants_json_response
-from pantry_domain import (
+from smart_pantry.core.errors import ConflictError, ValidationError, wants_json_response
+from smart_pantry.core.security import current_user, role_required, validate_csrf
+from smart_pantry.models.pantry import (
     ALLOWED_MEASUREMENT_TYPES,
     IngredientCommand,
     UnitCommand,
     format_quantity,
 )
-from security import current_user, role_required, validate_csrf
+from smart_pantry.services.catalog_service import CatalogService
 
 
 ingredients_bp = Blueprint("ingredients", __name__, url_prefix="/ingredients")

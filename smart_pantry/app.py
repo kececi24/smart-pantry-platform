@@ -1,12 +1,21 @@
+"""Flask application factory for the Recipe and Smart Pantry Platform."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
 from flask import Flask
 
-from config import Config
-import database
-import errors
-from ingredients_views import ingredients_bp
-from pantry_views import pantry_bp
-import security
-import views
+from smart_pantry.config import Config
+from smart_pantry.controllers.admin import admin_bp
+from smart_pantry.controllers.auth import auth_bp
+from smart_pantry.controllers.ingredients import ingredients_bp
+from smart_pantry.controllers.main import home_page
+from smart_pantry.controllers.pantry import pantry_bp
+from smart_pantry.core import database, errors, security
+
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
 
 
 def create_app(
@@ -17,7 +26,11 @@ def create_app(
     pantry_service=None,
 ):
     """Create and configure the Recipe and Smart Pantry Flask app."""
-    app = Flask(__name__)
+    app = Flask(
+        __name__,
+        template_folder=str(ROOT_DIR / "templates"),
+        static_folder=str(ROOT_DIR / "static"),
+    )
     app.config.from_object(Config)
     if config_object is not None:
         if isinstance(config_object, dict):
@@ -28,18 +41,13 @@ def create_app(
     database.init_app(app)
     security.init_app(app, user_loader=user_loader)
     errors.register_error_handlers(app)
-
     if catalog_service is not None:
         app.extensions["catalog_service"] = catalog_service
     if pantry_service is not None:
         app.extensions["pantry_service"] = pantry_service
-
-    app.add_url_rule("/", endpoint="home_page", view_func=views.home_page)
+    app.add_url_rule("/", endpoint="home_page", view_func=home_page)
+    app.register_blueprint(auth_bp)
+    app.register_blueprint(admin_bp)
     app.register_blueprint(ingredients_bp)
     app.register_blueprint(pantry_bp)
     return app
-
-
-if __name__ == "__main__":
-    application = create_app()
-    application.run(host="0.0.0.0", port=5000, debug=True)

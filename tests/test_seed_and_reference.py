@@ -8,15 +8,15 @@ from pathlib import Path
 import re
 import unittest
 
-from security import verify_password
-from seed_data import (
+from smart_pantry.core.security import verify_password
+from smart_pantry.seed_data import (
     CURATED_INGREDIENTS,
     INGREDIENTS_BY_ID,
     REFERENCE_UNITS,
     SEED_DIETARY_TAGS,
     UNITS_BY_ID,
 )
-from seed_generator import (
+from smart_pantry.seed_generator import (
     DEFAULT_REFERENCE_DATE,
     DEFAULT_SEED,
     DEMO_ADMIN_PASSWORD,

@@ -1,0 +1,115 @@
+{% extends "layout.html" %}
+{% from "_form_macros.html" import csrf_field, field_error %}
+
+{% block title %}Create account{% endblock %}
+
+{% block content %}
+  <section class="section auth-section">
+    <div class="container is-max-desktop">
+      <div class="columns is-centered">
+        <div class="column is-7-tablet is-6-desktop">
+          <div class="box auth-card">
+            <h1 class="title is-3">Create your account</h1>
+            <p class="subtitle is-6">
+              Set up your personal pantry profile and default recipe preferences.
+            </p>
+
+            {% if form_error %}
+              <div class="notification is-danger is-light" role="alert">
+                {{ form_error }}
+              </div>
+            {% endif %}
+
+            <form method="post" action="{{ url_for('auth.register') }}" novalidate>
+              {{ csrf_field() }}
+
+              <div class="field">
+                <label class="label" for="register-full-name">Full name</label>
+                <div class="control">
+                  <input
+                    id="register-full-name"
+                    name="full_name"
+                    type="text"
+                    maxlength="60"
+                    required
+                    autocomplete="name"
+                    value="{{ form_values.full_name }}"
+                    class="input {% if field_errors.get('full_name') %}is-danger{% endif %}"
+                    {% if field_errors.get('full_name') %}aria-invalid="true" aria-describedby="register-full-name-error"{% endif %}
+                  >
+                </div>
+                {{ field_error(field_errors, 'full_name', 'register-full-name-error') }}
+              </div>
+
+              <div class="field">
+                <label class="label" for="register-email">E-mail address</label>
+                <div class="control">
+                  <input
+                    id="register-email"
+                    name="email"
+                    type="email"
+                    maxlength="254"
+                    required
+                    autocomplete="email"
+                    value="{{ form_values.email }}"
+                    class="input {% if field_errors.get('email') %}is-danger{% endif %}"
+                    {% if field_errors.get('email') %}aria-invalid="true" aria-describedby="register-email-error"{% endif %}
+                  >
+                </div>
+                {{ field_error(field_errors, 'email', 'register-email-error') }}
+              </div>
+
+              <div class="field">
+                <label class="label" for="register-password">Password</label>
+                <div class="control">
+                  <input
+                    id="register-password"
+                    name="password"
+                    type="password"
+                    minlength="8"
+                    maxlength="128"
+                    required
+                    autocomplete="new-password"
+                    class="input {% if field_errors.get('password') %}is-danger{% endif %}"
+                    {% if field_errors.get('password') %}aria-invalid="true" aria-describedby="register-password-error"{% endif %}
+                  >
+                </div>
+                <p class="help">Minimum 8 characters.</p>
+                {{ field_error(field_errors, 'password', 'register-password-error') }}
+              </div>
+
+              <div class="field">
+                <label class="label" for="register-confirm-password">Confirm password</label>
+                <div class="control">
+                  <input
+                    id="register-confirm-password"
+                    name="confirm_password"
+                    type="password"
+                    minlength="8"
+                    maxlength="128"
+                    required
+                    autocomplete="new-password"
+                    class="input {% if field_errors.get('confirm_password') %}is-danger{% endif %}"
+                    {% if field_errors.get('confirm_password') %}aria-invalid="true" aria-describedby="register-confirm-password-error"{% endif %}
+                  >
+                </div>
+                {{ field_error(field_errors, 'confirm_password', 'register-confirm-password-error') }}
+              </div>
+
+              <div class="field mt-5">
+                <button class="button is-primary is-fullwidth" type="submit">
+                  Create account
+                </button>
+              </div>
+            </form>
+
+            <p class="has-text-centered mt-4">
+              Already have an account?
+              <a href="{{ url_for('auth.login') }}">Sign in</a>
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+{% endblock %}
