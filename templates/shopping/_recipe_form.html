@@ -1,0 +1,21 @@
+<form class="box" method="get" action="{{ url_for('shopping.choose_recipe') }}">
+  {% if list_id %}<input type="hidden" name="list_id" value="{{ list_id }}">{% endif %}
+  <h2 class="title is-5">Add what a recipe is missing</h2>
+  {% if recipes %}
+    <div class="field">
+      <label class="label" for="recipe_id">Recipe</label>
+      <div class="select is-fullwidth">
+        <select id="recipe_id" name="recipe_id" required>
+          {% for r in recipes %}<option value="{{ r.recipe_id }}">{{ r.title }}</option>{% endfor %}
+        </select>
+      </div>
+    </div>
+    <div class="field">
+      <label class="label" for="servings">Servings</label>
+      <input class="input" id="servings" name="servings" type="number" min="1" max="65535" value="2" required>
+    </div>
+    <button class="button button-primary" type="submit">See what is missing</button>
+  {% else %}
+    <p>No recipes match your dietary choices yet.</p>
+  {% endif %}
+</form>

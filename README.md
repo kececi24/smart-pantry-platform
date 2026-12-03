@@ -125,6 +125,9 @@ Then open `http://127.0.0.1:5000` in your browser.
 - `/auth/account`, `/auth/profile`, `/auth/password`, `/auth/preferences`, `/auth/preferences/reset`, `/auth/delete` — Member profile, preferences, dietary tags, password rotation, and guided account deletion
 - `/ingredients`, `/ingredients/<id>`, `/ingredients/units` — Public ingredient and measurement-unit catalog search and browsing
 - `/ingredients/new`, `/ingredients/<id>/edit`, `/ingredients/<id>/delete`, `/ingredients/units/new`, `/ingredients/units/<id>/edit`, `/ingredients/units/<id>/delete` — Admin ingredient and unit maintenance
+- `/shopping-lists`, `/shopping-lists/<id>` — Owner-scoped shopping lists and items; adding the same ingredient merges it, and purchased rows report a conflict
+- `/shopping-lists/recipe-shortages/<recipe id>`, `/recipes/<id>/shortages` — Review a recipe's missing amounts and add them to a list
+- `/shopping-lists/<id>/items/<ingredient id>/confirm` — Confirm a purchase into the pantry exactly once
 - `/pantry`, `/pantry/summary`, `/pantry/new`, `/pantry/<id>/edit`, `/pantry/<id>/delete` — Owner-scoped pantry-lot CRUD, status classification, expiration views, and compatible-unit usable stock aggregation
 - `/admin/users`, `/admin/users/<user_id>/status` — Admin account listing, enable/disable, and role controls
 
