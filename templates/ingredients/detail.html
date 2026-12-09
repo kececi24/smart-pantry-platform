@@ -1,0 +1,83 @@
+{% extends "layout.html" %}
+
+{% block title %}{{ detail.ingredient.name }} | Catalog{% endblock %}
+
+{% block content %}
+<section class="section page-section">
+  <div class="container is-max-desktop">
+    <nav class="breadcrumb" aria-label="breadcrumbs">
+      <ul>
+        <li><a href="{{ url_for('ingredients.index') }}">Ingredients</a></li>
+        <li class="is-active"><a href="#" aria-current="page">{{ detail.ingredient.name }}</a></li>
+      </ul>
+    </nav>
+
+    <div class="page-header">
+      <div>
+        <span class="tag is-light mb-2">{{ detail.ingredient.category }}</span>
+        <h1 class="title is-3">{{ detail.ingredient.name }}</h1>
+        <p class="subtitle is-6">
+          Default unit: <strong>{{ detail.ingredient.default_unit_name }} ({{ detail.ingredient.default_unit_symbol }})</strong>
+          · Dimension: <strong>{{ detail.ingredient.measurement_type|capitalize }}</strong>
+        </p>
+      </div>
+      <div class="buttons">
+        {% if current_user() %}
+          <a class="button is-primary" href="{{ url_for('pantry.create', ingredient_id=detail.ingredient.ingredient_id) }}">Add pantry lot</a>
+        {% endif %}
+        {% if current_user() and current_user().role == 'admin' %}
+          <a class="button is-link is-light" href="{{ url_for('ingredients.edit', ingredient_id=detail.ingredient.ingredient_id) }}">Edit ingredient</a>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="box">
+      <h2 class="title is-5">Compatible measurement units</h2>
+      <p class="mb-4">Quantities for this ingredient may be entered in any {{ detail.ingredient.measurement_type }} unit below.</p>
+      <div class="table-container">
+        <table class="table is-striped is-fullwidth">
+          <thead>
+            <tr>
+              <th>Symbol</th>
+              <th>Name</th>
+              <th>Dimension</th>
+              <th>Base multiplier</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for unit in detail.compatible_units %}
+              <tr>
+                <td><strong>{{ unit.symbol }}</strong></td>
+                <td>{{ unit.full_name }}</td>
+                <td>{{ unit.measurement_type|capitalize }}</td>
+                <td>{{ format_quantity(unit.base_multiplier) }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    {% if current_user() and current_user().role == 'admin' %}
+      <div class="box">
+        <h2 class="title is-5">Catalog administration</h2>
+        {% if detail.references.total > 0 %}
+          <p class="mb-3">
+            This ingredient is currently referenced by
+            <strong>{{ detail.references.pantry_items }}</strong> pantry lot(s),
+            <strong>{{ detail.references.recipe_ingredients }}</strong> recipe line(s), and
+            <strong>{{ detail.references.shopping_list_items }}</strong> shopping item(s),
+            so it cannot be deleted.
+          </p>
+        {% else %}
+          <p class="mb-3">This ingredient has no active references and may be removed from the catalog.</p>
+          <form method="post" action="{{ url_for('ingredients.delete', ingredient_id=detail.ingredient.ingredient_id) }}" onsubmit="return confirm('Delete this ingredient from the catalog?');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="button is-danger" type="submit">Delete ingredient</button>
+          </form>
+        {% endif %}
+      </div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

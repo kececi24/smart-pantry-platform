@@ -1,0 +1,139 @@
+{% extends "layout.html" %}
+{% from "_form_macros.html" import csrf_field %}
+{% block title %}{{ recipe.title }}{% endblock %}
+
+{% block content %}
+<section class="section">
+  <div class="container is-max-desktop">
+    <nav class="breadcrumb" aria-label="breadcrumbs">
+      <ul>
+        <li><a href="{{ url_for('recipes.index') }}">Recipes</a></li>
+        <li class="is-active"><a href="#" aria-current="page">{{ recipe.title }}</a></li>
+      </ul>
+    </nav>
+
+    <div class="level">
+      <div class="level-left">
+        <h1 class="title is-3 level-item">{{ recipe.title }}</h1>
+      </div>
+      <div class="level-right">
+        {% if recipe.is_published %}
+          <span class="tag is-success level-item">Published</span>
+        {% else %}
+          <span class="tag is-warning level-item">Draft</span>
+        {% endif %}
+      </div>
+    </div>
+
+    {% if recipe.status == 'draft' and recipe.moderation_reason %}
+      <div class="notification is-warning" role="status">
+        <strong>Moderation feedback:</strong> {{ recipe.moderation_reason }}
+      </div>
+    {% endif %}
+
+    <div class="tags mb-4">
+      {% for tag in detail.dietary_tags %}
+        <span class="tag is-info is-light">{{ tag.name }}</span>
+      {% endfor %}
+      {% if recipe.prep_time_in_minutes %}
+        <span class="tag">{{ recipe.prep_time_in_minutes }} min</span>
+      {% endif %}
+      <span class="tag">{{ recipe.base_servings }} base servings</span>
+    </div>
+
+    {% if can_edit %}
+      <p class="mb-5">
+        <a class="button is-light" href="{{ url_for('recipes.edit', recipe_id=recipe.recipe_id) }}">Edit recipe</a>
+      </p>
+    {% endif %}
+
+    <div class="columns is-variable is-6">
+      <div class="column is-two-thirds">
+        <div class="box">
+          <div class="level is-mobile mb-3">
+            <div class="level-left"><h2 class="title is-5 level-item">Ingredients</h2></div>
+            <div class="level-right">
+              <form class="level-item" method="get" action="{{ url_for('recipes.detail', recipe_id=recipe.recipe_id) }}">
+                <div class="field is-grouped is-grouped-small">
+                  <div class="control">
+                    <label class="label is-small" for="detail-servings">Servings</label>
+                  </div>
+                  <div class="control">
+                    <input class="input is-small" id="detail-servings" name="servings" type="number" min="1" value="{{ servings }}" style="width: 5rem;">
+                  </div>
+                  <div class="control"><button class="button is-small is-link" type="submit">Scale</button></div>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          {% if scaled_lines %}
+            <table class="table is-fullwidth is-striped">
+              <thead><tr><th>Ingredient</th><th>Required for {{ servings }} servings</th></tr></thead>
+              <tbody>
+                {% for line, amount in scaled_lines %}
+                  <tr>
+                    <td>{{ ingredient_names.get(line.ingredient_id, line.ingredient_id) }}</td>
+                    <td>{{ amount }} {{ unit_symbols.get(line.unit_id, '') }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          {% else %}
+            <p class="help">This recipe has no ingredient lines yet.</p>
+          {% endif %}
+        </div>
+
+        <div class="box mt-5">
+          <h2 class="title is-5">Instructions</h2>
+          {% if recipe.instructions %}
+            <div class="content" style="white-space: pre-wrap">{{ recipe.instructions }}</div>
+          {% else %}
+            <p class="help">Instructions have not been added yet.</p>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="column">
+        {% if current_user() %}
+          <div class="box">
+            <h2 class="title is-5">Your pantry check</h2>
+            {% if pantry_match is none %}
+              <p class="help">This recipe is not available for pantry matching.</p>
+            {% elif pantry_match.full_match %}
+              <p><span class="tag is-success">Ready to cook</span></p>
+              <p class="help mt-2">All scaled ingredients are covered by usable pantry stock.</p>
+            {% else %}
+              <p><span class="tag is-warning">Missing ingredients</span></p>
+              <ul class="mt-2">
+                {% for shortage in shortages %}
+                  <li>{{ ingredient_names.get(shortage.ingredient_id, shortage.ingredient_id) }}: {{ shortage.quantity }} {{ shortage.unit_symbol }}</li>
+                {% endfor %}
+              </ul>
+            {% endif %}
+            {% if pantry_match and pantry_match.expiring_line_count %}
+              <p class="help is-danger mt-2">
+                Uses soon-expiring stock on {{ pantry_match.expiring_line_count }} line{{ '' if pantry_match.expiring_line_count == 1 else 's' }}.
+              </p>
+            {% endif %}
+          </div>
+        {% endif %}
+
+        {% if can_moderate %}
+          <div class="box mt-5">
+            <h2 class="title is-5">Moderation</h2>
+            <form method="post" action="{{ url_for('recipes.moderate', recipe_id=recipe.recipe_id) }}">
+              {{ csrf_field() }}
+              <div class="field">
+                <label class="label" for="moderation-reason">Reason to unpublish</label>
+                <textarea class="textarea" id="moderation-reason" name="reason" rows="3" required></textarea>
+              </div>
+              <button class="button is-danger mt-3" type="submit">Return to draft</button>
+            </form>
+          </div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}

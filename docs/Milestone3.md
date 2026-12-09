@@ -1,0 +1,1520 @@
+# BBF 302E Database Systems — Database Queries and Web App Development
+
+**Milestone 3 · Fall 2026**
+
+**Submission:** Upload the progress report to Ninova by 23:59 on December 11, 2026. Only the team leader submits.
+
+---
+
+## 1. Team and Project Information
+
+| Field | Details |
+| --- | --- |
+| Team name | CHAOS |
+| Project topic | Recipe & Smart Pantry Platform |
+| Team leader | Can Sei Keçeci |
+| Team members (names and student IDs) | Can Sei Keçeci – 150240007<br>Hamza Çevikbaş – 150240025<br>Ahmet Abalı – 150240052<br>Ömer Türk – 150240323<br>Selim Efe Aytemur – 150230070 |
+| GitHub repository URL | https://github.com/kececi24/smart-pantry-platform |
+| Relational DBMS | MySQL 8.4 (InnoDB storage engine; MySQL ≥ 8.0.16 enforced for `CHECK` constraints) |
+
+---
+
+## 2. Database Schema Implementation [20 Points]
+
+### 2.1 Implemented Table Overview
+
+The initial migration (`migrations/001_initial_schema.up.sql`) implements all **14 baseline Milestone 2 domain tables**. Following TA review feedback, the ER model was extended to **24 domain tables** in `docs/er_diagram.md` (adding 1NF allergen/dietary normalization and a main-menu cooking feed with social graph); the 10 new tables and column extensions are scheduled for upcoming numbered migrations (`003+`) and are distributed equally across the 5 team members by domain relevance (4–5 tables each). An additional operational metadata table, `schema_migrations`, is managed automatically by `smart_pantry/core/migration_runner.py` and is not a domain entity.
+
+| Table name | Related M2 table | Implementation status | Responsible member |
+| --- | --- | --- | --- |
+| `Users` | `Users` | Implemented *(M2 baseline; extended profile columns planned in `003+`)* | Can Sei Keçeci |
+| `UserPreferences` | `UserPreferences` | Implemented *(M2 baseline; unit defaults planned in `003+`)* | Can Sei Keçeci |
+| `UserDietaryTags` | `UserDietaryTags` | Implemented | Can Sei Keçeci |
+| `UserFollows` | *New (Extended ER)* | Not Implemented *(planned in `003+`)* | Can Sei Keçeci |
+| `FeedPostBookmarks` | *New (Extended ER)* | Not Implemented *(planned in `003+`)* | Can Sei Keçeci |
+| `Units` | `Units` | Implemented *(M2 baseline; enriched metadata planned in `003+`)* | Hamza Çevikbaş |
+| `Ingredients` | `Ingredients` | Implemented *(M2 baseline; variant/nutrition columns planned in `003+`)* | Hamza Çevikbaş |
+| `PantryItems` | `PantryItems` | Implemented *(M2 baseline; lineage/cost columns planned in `003+`)* | Hamza Çevikbaş |
+| `Allergens` | *New (Extended ER)* | Not Implemented *(planned in `003+`)* | Hamza Çevikbaş |
+| `IngredientAllergens` | *New (Extended ER)* | Not Implemented *(planned in `003+`)* | Hamza Çevikbaş |
+| `Recipes` | `Recipes` | Implemented *(M2 baseline; slug/remix/cook-time columns planned in `003+`)* | Ahmet Abalı |
+| `RecipeIngredients` | `RecipeIngredients` | Implemented | Ahmet Abalı |
+| `RecipeDietaryTags` | `RecipeDietaryTags` | Implemented | Ahmet Abalı |
+| `SavedRecipes` | *New (Extended ER)* | Not Implemented *(planned in `003+`)* | Ahmet Abalı |
+| `FeedPosts` | *New (Extended ER)* | Not Implemented *(planned in `003+`)* | Ahmet Abalı |
+| `ShoppingLists` | `ShoppingLists` | Implemented *(M2 `updated_at` deferred to `003+`)* | Ömer Türk |
+| `ShoppingListItems` | `ShoppingListItems` | Implemented *(M2 timestamps & `source_recipe_id` deferred to `003+`)* | Ömer Türk |
+| `FeedPostImages` | *New (Extended ER)* | Not Implemented *(planned in `003+`)* | Ömer Türk |
+| `FeedPostLikes` | *New (Extended ER)* | Not Implemented *(planned in `003+`)* | Ömer Türk |
+| `FeedPostComments` | *New (Extended ER)* | Not Implemented *(planned in `003+`)* | Ömer Türk |
+| `DietaryTags` | `DietaryTags` | Implemented *(M2 baseline; slug/audit columns planned in `003+`)* | Selim Efe Aytemur |
+| `ConsumptionEvents` | `ConsumptionEvents` | Partially Implemented *(table & seed data created; `corrected_at`/`corrected_by` and Flask workflow pending)* | Selim Efe Aytemur |
+| `ConsumptionItems` | `ConsumptionItems` | Partially Implemented *(table & seed data created; FEFO consumption service/routes pending)* | Selim Efe Aytemur |
+| `IngredientDietaryTags` | *New (Extended ER)* | Not Implemented *(planned in `003+`)* | Selim Efe Aytemur |
+
+**Ownership summary across all 24 domain tables:** Can Sei Keçeci (5), Hamza Çevikbaş (5), Ahmet Abalı (5), Ömer Türk (5), Selim Efe Aytemur (4; also owns database foundation/migrations and the FEFO consumption & monthly reporting workflows).
+
+### 2.2 SQL Schema Implementation
+
+Source SQL files:
+- **Schema creation:** `migrations/001_initial_schema.up.sql`
+- **Schema rollback:** `migrations/001_initial_schema.down.sql`
+- **Reference lookup data:** `migrations/002_reference_data.up.sql` (rollback: `migrations/002_reference_data.down.sql`)
+
+No `ALTER TABLE` scripts have been applied yet; all column additions and the 10 newly designed tables from `docs/er_diagram.md` will be introduced as subsequent numbered migrations (`003+`) without mutating shared migrations `001`–`002`.
+
+```sql
+-- Source: migrations/001_initial_schema.up.sql
+-- Recipe and Smart Pantry Platform
+-- Initial MySQL 8 / InnoDB schema: 14 domain tables.
+
+CREATE TABLE Users (
+    user_id BINARY(16) NOT NULL,
+    full_name VARCHAR(60) NOT NULL,
+    normalized_email VARCHAR(254) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,
+    role ENUM('member', 'admin') NOT NULL DEFAULT 'member',
+    is_active TINYINT UNSIGNED NOT NULL DEFAULT 1,
+    token_version INT UNSIGNED NOT NULL DEFAULT 0,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+        ON UPDATE CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (user_id),
+    CONSTRAINT uq_users_normalized_email UNIQUE (normalized_email),
+    CONSTRAINT chk_users_full_name_nonblank CHECK (CHAR_LENGTH(TRIM(full_name)) > 0),
+    CONSTRAINT chk_users_email_nonblank CHECK (CHAR_LENGTH(TRIM(normalized_email)) > 0),
+    CONSTRAINT chk_users_is_active CHECK (is_active IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE Units (
+    unit_id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    symbol VARCHAR(12) NOT NULL,
+    full_name VARCHAR(60) NOT NULL,
+    measurement_type ENUM('mass', 'volume', 'count') NOT NULL,
+    base_multiplier DECIMAL(12,6) NOT NULL,
+    PRIMARY KEY (unit_id),
+    CONSTRAINT uq_units_symbol UNIQUE (symbol),
+    CONSTRAINT uq_units_full_name UNIQUE (full_name),
+    CONSTRAINT chk_units_symbol_nonblank CHECK (CHAR_LENGTH(TRIM(symbol)) > 0),
+    CONSTRAINT chk_units_full_name_nonblank CHECK (CHAR_LENGTH(TRIM(full_name)) > 0),
+    CONSTRAINT chk_units_base_multiplier CHECK (base_multiplier > 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE DietaryTags (
+    tag_id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    name VARCHAR(80) NOT NULL,
+    PRIMARY KEY (tag_id),
+    CONSTRAINT uq_dietary_tags_name UNIQUE (name),
+    CONSTRAINT chk_dietary_tags_name_nonblank CHECK (CHAR_LENGTH(TRIM(name)) > 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE UserPreferences (
+    user_id BINARY(16) NOT NULL,
+    expiry_alert_days SMALLINT UNSIGNED NOT NULL DEFAULT 7,
+    preferred_sort_order ENUM('expiry', 'title', 'prep_time') NOT NULL DEFAULT 'expiry',
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+        ON UPDATE CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (user_id),
+    CONSTRAINT chk_user_preferences_expiry_days CHECK (expiry_alert_days <= 365),
+    CONSTRAINT fk_user_preferences_user FOREIGN KEY (user_id)
+        REFERENCES Users (user_id) ON UPDATE RESTRICT ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE Ingredients (
+    ingredient_id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    name VARCHAR(120) NOT NULL,
+    category VARCHAR(60) NOT NULL,
+    default_unit_id INT UNSIGNED NOT NULL,
+    created_by BINARY(16) NULL,
+    PRIMARY KEY (ingredient_id),
+    CONSTRAINT uq_ingredients_name UNIQUE (name),
+    CONSTRAINT chk_ingredients_name_nonblank CHECK (CHAR_LENGTH(TRIM(name)) > 0),
+    CONSTRAINT chk_ingredients_category_nonblank CHECK (CHAR_LENGTH(TRIM(category)) > 0),
+    CONSTRAINT fk_ingredients_default_unit FOREIGN KEY (default_unit_id)
+        REFERENCES Units (unit_id) ON UPDATE RESTRICT ON DELETE RESTRICT,
+    CONSTRAINT fk_ingredients_creator FOREIGN KEY (created_by)
+        REFERENCES Users (user_id) ON UPDATE RESTRICT ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE PantryItems (
+    pantry_item_id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    user_id BINARY(16) NOT NULL,
+    ingredient_id INT UNSIGNED NOT NULL,
+    unit_id INT UNSIGNED NOT NULL,
+    initial_quantity DECIMAL(14,6) NOT NULL,
+    remaining_quantity DECIMAL(14,6) NOT NULL,
+    storage_location VARCHAR(60) NOT NULL,
+    expiration_date DATE NULL,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+        ON UPDATE CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (pantry_item_id),
+    INDEX idx_pantry_user_expiration (user_id, expiration_date),
+    INDEX idx_pantry_user_ingredient (user_id, ingredient_id),
+    INDEX idx_pantry_ingredient (ingredient_id),
+    INDEX idx_pantry_unit (unit_id),
+    CONSTRAINT chk_pantry_initial_quantity CHECK (initial_quantity > 0),
+    CONSTRAINT chk_pantry_remaining_quantity CHECK (
+        remaining_quantity >= 0 AND remaining_quantity <= initial_quantity
+    ),
+    CONSTRAINT chk_pantry_location_nonblank CHECK (
+        CHAR_LENGTH(TRIM(storage_location)) > 0
+    ),
+    CONSTRAINT fk_pantry_user FOREIGN KEY (user_id)
+        REFERENCES Users (user_id) ON UPDATE RESTRICT ON DELETE RESTRICT,
+    CONSTRAINT fk_pantry_ingredient FOREIGN KEY (ingredient_id)
+        REFERENCES Ingredients (ingredient_id) ON UPDATE RESTRICT ON DELETE RESTRICT,
+    CONSTRAINT fk_pantry_unit FOREIGN KEY (unit_id)
+        REFERENCES Units (unit_id) ON UPDATE RESTRICT ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE Recipes (
+    recipe_id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    author_id BINARY(16) NOT NULL,
+    title VARCHAR(160) NOT NULL,
+    instructions TEXT NULL,
+    base_servings SMALLINT UNSIGNED NOT NULL,
+    prep_time_in_minutes SMALLINT UNSIGNED NULL,
+    status ENUM('draft', 'published') NOT NULL DEFAULT 'draft',
+    moderation_reason VARCHAR(500) NULL,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+        ON UPDATE CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (recipe_id),
+    INDEX idx_recipes_status_prep_time (status, prep_time_in_minutes),
+    INDEX idx_recipes_author (author_id),
+    CONSTRAINT chk_recipes_title_nonblank CHECK (CHAR_LENGTH(TRIM(title)) > 0),
+    CONSTRAINT chk_recipes_base_servings CHECK (base_servings > 0),
+    CONSTRAINT chk_recipes_prep_time CHECK (
+        prep_time_in_minutes IS NULL OR prep_time_in_minutes > 0
+    ),
+    CONSTRAINT chk_recipes_published_instructions CHECK (
+        status = 'draft'
+        OR (instructions IS NOT NULL AND CHAR_LENGTH(TRIM(instructions)) > 0)
+    ),
+    CONSTRAINT fk_recipes_author FOREIGN KEY (author_id)
+        REFERENCES Users (user_id) ON UPDATE RESTRICT ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE ShoppingLists (
+    list_id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    user_id BINARY(16) NOT NULL,
+    title VARCHAR(120) NOT NULL,
+    status ENUM('open', 'archived') NOT NULL DEFAULT 'open',
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (list_id),
+    INDEX idx_shopping_lists_user_status (user_id, status),
+    CONSTRAINT chk_shopping_lists_title_nonblank CHECK (CHAR_LENGTH(TRIM(title)) > 0),
+    CONSTRAINT fk_shopping_lists_user FOREIGN KEY (user_id)
+        REFERENCES Users (user_id) ON UPDATE RESTRICT ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE ConsumptionEvents (
+    event_id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    user_id BINARY(16) NOT NULL,
+    recipe_id INT UNSIGNED NULL,
+    event_type ENUM('cooking', 'direct') NOT NULL,
+    servings_cooked SMALLINT UNSIGNED NULL,
+    consumed_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (event_id),
+    INDEX idx_consumption_user_date (user_id, consumed_at),
+    INDEX idx_consumption_recipe (recipe_id),
+    CONSTRAINT chk_consumption_event_shape CHECK (
+        (event_type = 'cooking' AND servings_cooked IS NOT NULL AND servings_cooked > 0)
+        OR
+        (event_type = 'direct' AND servings_cooked IS NULL)
+    ),
+    CONSTRAINT fk_consumption_events_user FOREIGN KEY (user_id)
+        REFERENCES Users (user_id) ON UPDATE RESTRICT ON DELETE RESTRICT,
+    CONSTRAINT fk_consumption_events_recipe FOREIGN KEY (recipe_id)
+        REFERENCES Recipes (recipe_id) ON UPDATE RESTRICT ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE RecipeIngredients (
+    recipe_id INT UNSIGNED NOT NULL,
+    ingredient_id INT UNSIGNED NOT NULL,
+    unit_id INT UNSIGNED NOT NULL,
+    required_quantity DECIMAL(14,6) NOT NULL,
+    preparation_note VARCHAR(255) NULL,
+    PRIMARY KEY (recipe_id, ingredient_id),
+    INDEX idx_recipe_ingredients_ingredient (ingredient_id),
+    INDEX idx_recipe_ingredients_unit (unit_id),
+    CONSTRAINT chk_recipe_ingredients_quantity CHECK (required_quantity > 0),
+    CONSTRAINT fk_recipe_ingredients_recipe FOREIGN KEY (recipe_id)
+        REFERENCES Recipes (recipe_id) ON UPDATE RESTRICT ON DELETE CASCADE,
+    CONSTRAINT fk_recipe_ingredients_ingredient FOREIGN KEY (ingredient_id)
+        REFERENCES Ingredients (ingredient_id) ON UPDATE RESTRICT ON DELETE RESTRICT,
+    CONSTRAINT fk_recipe_ingredients_unit FOREIGN KEY (unit_id)
+        REFERENCES Units (unit_id) ON UPDATE RESTRICT ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE ShoppingListItems (
+    list_id INT UNSIGNED NOT NULL,
+    ingredient_id INT UNSIGNED NOT NULL,
+    unit_id INT UNSIGNED NOT NULL,
+    quantity DECIMAL(14,6) NOT NULL,
+    is_purchased TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    purchased_pantry_item_id INT UNSIGNED NULL,
+    PRIMARY KEY (list_id, ingredient_id),
+    INDEX idx_shopping_items_ingredient (ingredient_id),
+    INDEX idx_shopping_items_unit (unit_id),
+    CONSTRAINT uq_shopping_items_pantry_lot UNIQUE (purchased_pantry_item_id),
+    CONSTRAINT chk_shopping_items_quantity CHECK (quantity > 0),
+    CONSTRAINT chk_shopping_items_is_purchased CHECK (is_purchased IN (0, 1)),
+    CONSTRAINT chk_shopping_items_confirmation CHECK (
+        purchased_pantry_item_id IS NULL OR is_purchased = 1
+    ),
+    CONSTRAINT fk_shopping_items_list FOREIGN KEY (list_id)
+        REFERENCES ShoppingLists (list_id) ON UPDATE RESTRICT ON DELETE CASCADE,
+    CONSTRAINT fk_shopping_items_ingredient FOREIGN KEY (ingredient_id)
+        REFERENCES Ingredients (ingredient_id) ON UPDATE RESTRICT ON DELETE RESTRICT,
+    CONSTRAINT fk_shopping_items_unit FOREIGN KEY (unit_id)
+        REFERENCES Units (unit_id) ON UPDATE RESTRICT ON DELETE RESTRICT,
+    CONSTRAINT fk_shopping_items_pantry_lot FOREIGN KEY (purchased_pantry_item_id)
+        REFERENCES PantryItems (pantry_item_id) ON UPDATE RESTRICT ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE ConsumptionItems (
+    event_id INT UNSIGNED NOT NULL,
+    pantry_item_id INT UNSIGNED NOT NULL,
+    quantity_deducted DECIMAL(14,6) NOT NULL,
+    PRIMARY KEY (event_id, pantry_item_id),
+    INDEX idx_consumption_items_pantry_lot (pantry_item_id),
+    CONSTRAINT chk_consumption_items_quantity CHECK (quantity_deducted > 0),
+    CONSTRAINT fk_consumption_items_event FOREIGN KEY (event_id)
+        REFERENCES ConsumptionEvents (event_id) ON UPDATE RESTRICT ON DELETE CASCADE,
+    CONSTRAINT fk_consumption_items_pantry_lot FOREIGN KEY (pantry_item_id)
+        REFERENCES PantryItems (pantry_item_id) ON UPDATE RESTRICT ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE UserDietaryTags (
+    user_id BINARY(16) NOT NULL,
+    tag_id INT UNSIGNED NOT NULL,
+    PRIMARY KEY (user_id, tag_id),
+    INDEX idx_user_dietary_tags_tag (tag_id),
+    CONSTRAINT fk_user_dietary_tags_user FOREIGN KEY (user_id)
+        REFERENCES Users (user_id) ON UPDATE RESTRICT ON DELETE CASCADE,
+    CONSTRAINT fk_user_dietary_tags_tag FOREIGN KEY (tag_id)
+        REFERENCES DietaryTags (tag_id) ON UPDATE RESTRICT ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE RecipeDietaryTags (
+    recipe_id INT UNSIGNED NOT NULL,
+    tag_id INT UNSIGNED NOT NULL,
+    PRIMARY KEY (recipe_id, tag_id),
+    INDEX idx_recipe_dietary_tags_tag (tag_id),
+    CONSTRAINT fk_recipe_dietary_tags_recipe FOREIGN KEY (recipe_id)
+        REFERENCES Recipes (recipe_id) ON UPDATE RESTRICT ON DELETE CASCADE,
+    CONSTRAINT fk_recipe_dietary_tags_tag FOREIGN KEY (tag_id)
+        REFERENCES DietaryTags (tag_id) ON UPDATE RESTRICT ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+```
+
+### 2.3 Database Structure Evidence
+
+> *Provide readable screenshots or DBMS outputs showing the created tables and their columns. Label each item and identify the tables shown.*
+
+
+
+### 2.4 Changes from Milestone 2
+
+The table below distinguishes between (a) refinements already applied in `migrations/001_initial_schema.up.sql` and `002_reference_data.up.sql`, and (b) post-TA-review design extensions documented in `docs/er_diagram.md` and scheduled for upcoming numbered migrations (`003+`).
+
+| Affected table / component | Previous design (M2) | Implemented / updated design | Reason for change |
+| --- | --- | --- | --- |
+| `Users.user_id` & all FKs referencing `Users` | `INT UNSIGNED AUTO_INCREMENT` | Implemented as application-generated RFC 9562 UUIDv7 stored in `BINARY(16)` (`smart_pantry/core/identifiers.py`) | Prevent enumerable account IDs in URLs/tokens while preserving time-ordered InnoDB clustered index locality. |
+| `Users.full_name` | `VARCHAR(120)` | Implemented as `VARCHAR(60)` with `chk_users_full_name_nonblank` | Aligns database length limit with validated UI profile input bounds. |
+| `Units` reference data | 5 planned units (`g`, `kg`, `ml`, `l`, `pcs`) | Implemented 10 units (`g`, `kg`, `mg`, `ml`, `l`, `tsp`, `tbsp`, `cup`, `pc`, `dozen`) in `002_reference_data.up.sql` | Support realistic culinary recipe measurements across mass, volume, and count dimensions. |
+| `ShoppingLists`, `ShoppingListItems`, `ConsumptionEvents` audit columns | `ShoppingLists.updated_at`, `ShoppingListItems.created_at`/`updated_at`, `ConsumptionEvents.corrected_at` | Deferred from initial migration `001` to upcoming migration `003+` | Keep shared migration `001` immutable once deployed; add audit/correction columns alongside extended ER fields in `003+`. |
+| 1NF Allergen & Dietary Normalization *(Extended ER, `003+`)* | No allergen tables; dietary tags only on users and recipes | Designed `Allergens`, `IngredientAllergens(ingredient_id, allergen_id, relation_type)`, and `IngredientDietaryTags(ingredient_id, tag_id)` in `docs/er_diagram.md` | Incorporate TA feedback for richer catalog metadata and indexed allergen/dietary filtering without violating 1NF. |
+| Enriched Catalog, Pantry & Recipe Lineage *(Extended ER, `003+`)* | Flat `Ingredients`, `PantryItems`, `Recipes`, `Units`, `Users`, `UserPreferences` | Designed variant/remix/split parent FKs (`parent_ingredient_id`, `parent_pantry_item_id`, `parent_recipe_id`), `source_recipe_id`, nutrition/barcode/cost columns, generated `fill_ratio`, `username`/`avatar_url`/`bio`, and default unit preferences in `docs/er_diagram.md` | Support pantry lot splitting/leftovers, recipe remixes, richer catalog nutrition/verification, and personalized display units. |
+| Main-Menu Cooking Feed & Social Graph *(Extended ER, `003+`)* | Not present in M2 (14 tables) | Designed `SavedRecipes`, `FeedPosts`, `FeedPostImages`, `FeedPostLikes`, `FeedPostComments`, `FeedPostBookmarks`, and `UserFollows` (24 tables total) in `docs/er_diagram.md` | Enable a cooking feed integrated with live pantry-match status and 1:1 verified-cook `ConsumptionEvents` links, while storing binary images outside InnoDB. |
+
+#### Updated Extended ER Diagram (`docs/er_diagram.md`)
+
+```mermaid
+erDiagram
+    Users {
+        binary user_id PK "BINARY(16) UUIDv7"
+        varchar username UK
+        varchar full_name
+        varchar normalized_email UK
+        varchar password_hash
+        varchar avatar_url "nullable"
+        varchar bio "nullable"
+        enum role
+        tinyint is_active
+        int token_version
+        datetime created_at
+        datetime updated_at
+    }
+
+    UserPreferences {
+        binary user_id PK,FK "BINARY(16) UUIDv7"
+        smallint expiry_alert_days
+        enum preferred_sort_order
+        int default_mass_unit_id FK "nullable"
+        int default_volume_unit_id FK "nullable"
+        datetime updated_at
+    }
+
+    Units {
+        int unit_id PK
+        varchar symbol UK
+        varchar symbol_plural
+        varchar full_name UK
+        enum measurement_type
+        decimal base_multiplier
+        tinyint is_base_unit
+        tinyint is_active
+        tinyint precision_scale
+        smallint display_order
+        varchar notes "nullable"
+        varchar base_dimension_key UK "generated, nullable"
+        binary created_by FK "nullable, BINARY(16)"
+        binary updated_by FK "nullable, BINARY(16)"
+        datetime created_at
+        datetime updated_at
+    }
+
+    Ingredients {
+        int ingredient_id PK
+        int parent_ingredient_id FK "nullable"
+        varchar name UK
+        varchar category
+        int default_unit_id FK
+        text description "nullable"
+        varchar barcode UK "nullable"
+        varchar brand "nullable"
+        enum default_storage_type "nullable"
+        smallint default_shelf_life_days "nullable"
+        tinyint is_perishable
+        tinyint is_verified
+        enum status
+        varchar image_url "nullable"
+        decimal calories_kcal "nullable"
+        decimal protein_g "nullable"
+        decimal carbohydrate_g "nullable"
+        decimal fat_g "nullable"
+        decimal fiber_g "nullable"
+        decimal sugar_g "nullable"
+        decimal sodium_mg "nullable"
+        decimal saturated_fat_g "nullable"
+        decimal cholesterol_mg "nullable"
+        decimal nutrition_basis_quantity "nullable"
+        binary created_by FK "nullable, BINARY(16)"
+        binary updated_by FK "nullable, BINARY(16)"
+        binary verified_by FK "nullable, BINARY(16)"
+        datetime verified_at "nullable"
+        datetime created_at
+        datetime updated_at
+    }
+
+    Allergens {
+        int allergen_id PK
+        varchar name UK
+        varchar slug UK
+        datetime created_at
+    }
+
+    IngredientAllergens {
+        int ingredient_id PK,FK
+        int allergen_id PK,FK
+        enum relation_type "contains or may_contain"
+    }
+
+    IngredientDietaryTags {
+        int ingredient_id PK,FK
+        int tag_id PK,FK
+    }
+
+    PantryItems {
+        int pantry_item_id PK
+        binary user_id FK,UK "BINARY(16), UK with lot_code"
+        int ingredient_id FK
+        int unit_id FK
+        int parent_pantry_item_id FK "nullable"
+        int source_recipe_id FK "nullable, ON DELETE SET NULL"
+        varchar lot_code UK "nullable, UK with user_id"
+        varchar barcode "nullable"
+        varchar brand "nullable"
+        decimal initial_quantity
+        decimal remaining_quantity
+        decimal fill_ratio "generated"
+        varchar storage_location
+        enum storage_location_type "nullable"
+        date purchase_date "nullable"
+        datetime opened_at "nullable"
+        date expiration_date "nullable"
+        enum acquisition_type
+        enum condition_state
+        enum quality_grade "nullable"
+        tinyint is_archived
+        decimal unit_cost "nullable"
+        char currency "nullable"
+        varchar purchased_from "nullable"
+        text notes "nullable"
+        datetime last_checked_at "nullable"
+        binary last_checked_by FK "nullable, BINARY(16)"
+        datetime created_at
+        datetime updated_at
+    }
+
+    Recipes {
+        int recipe_id PK
+        binary author_id FK "BINARY(16)"
+        int parent_recipe_id FK "nullable, ON DELETE SET NULL"
+        varchar title
+        varchar slug UK
+        varchar cover_image_url "nullable"
+        text instructions "nullable for drafts"
+        smallint base_servings
+        smallint prep_time_in_minutes "nullable"
+        smallint cook_time_in_minutes "nullable"
+        enum status
+        binary moderated_by FK "nullable, BINARY(16)"
+        varchar moderation_reason "nullable"
+        datetime moderated_at "nullable"
+        datetime created_at
+        datetime updated_at
+    }
+
+    DietaryTags {
+        int tag_id PK
+        varchar name UK
+        varchar slug UK
+        binary created_by FK "nullable, BINARY(16)"
+        datetime created_at
+    }
+
+    ShoppingLists {
+        int list_id PK
+        binary user_id FK "BINARY(16)"
+        varchar title
+        enum status
+        datetime created_at
+        datetime updated_at
+    }
+
+    ConsumptionEvents {
+        int event_id PK
+        binary user_id FK "BINARY(16)"
+        int recipe_id FK "nullable, ON DELETE SET NULL"
+        enum event_type
+        smallint servings_cooked "nullable"
+        datetime consumed_at
+        datetime corrected_at "nullable"
+        binary corrected_by FK "nullable, BINARY(16)"
+    }
+
+    RecipeIngredients {
+        int recipe_id PK,FK
+        int ingredient_id PK,FK
+        int unit_id FK
+        decimal required_quantity
+        varchar preparation_note "nullable"
+    }
+
+    ShoppingListItems {
+        int list_id PK,FK
+        int ingredient_id PK,FK
+        int unit_id FK
+        decimal quantity
+        tinyint is_purchased
+        int purchased_pantry_item_id FK,UK "nullable"
+        int source_recipe_id FK "nullable, ON DELETE SET NULL"
+        datetime created_at
+        datetime updated_at
+    }
+
+    ConsumptionItems {
+        int event_id PK,FK
+        int pantry_item_id PK,FK
+        decimal quantity_deducted
+    }
+
+    UserDietaryTags {
+        binary user_id PK,FK "BINARY(16)"
+        int tag_id PK,FK
+    }
+
+    RecipeDietaryTags {
+        int recipe_id PK,FK
+        int tag_id PK,FK
+    }
+
+    SavedRecipes {
+        binary user_id PK,FK "BINARY(16)"
+        int recipe_id PK,FK
+        int source_post_id FK "nullable, ON DELETE SET NULL"
+        datetime created_at
+    }
+
+    FeedPosts {
+        int post_id PK
+        binary author_id FK "BINARY(16)"
+        int recipe_id FK "nullable, ON DELETE SET NULL"
+        int consumption_event_id FK,UK "nullable, verified cook"
+        text caption "nullable"
+        tinyint rating "nullable, CHECK 1..5"
+        smallint actual_prep_minutes "nullable, CHECK > 0"
+        enum visibility
+        enum status
+        binary moderated_by FK "nullable, BINARY(16)"
+        varchar moderation_reason "nullable"
+        datetime created_at
+        datetime updated_at
+    }
+
+    FeedPostImages {
+        int image_id PK
+        int post_id FK,UK "UK with display_order"
+        varchar storage_key
+        varchar mime_type
+        int file_size_bytes "CHECK > 0"
+        smallint width "CHECK > 0"
+        smallint height "CHECK > 0"
+        varchar alt_text "nullable"
+        tinyint display_order UK "UK with post_id"
+        tinyint is_cover "0 or 1"
+        int cover_post_id UK "generated: IF(is_cover=1, post_id, NULL)"
+        datetime uploaded_at
+    }
+
+    FeedPostLikes {
+        int post_id PK,FK
+        binary user_id PK,FK "BINARY(16)"
+        datetime created_at
+    }
+
+    FeedPostComments {
+        int comment_id PK
+        int post_id FK
+        binary author_id FK "BINARY(16)"
+        int parent_comment_id FK "nullable"
+        text body
+        tinyint is_deleted
+        datetime created_at
+        datetime updated_at
+    }
+
+    FeedPostBookmarks {
+        binary user_id PK,FK "BINARY(16)"
+        int post_id PK,FK
+        datetime created_at
+    }
+
+    UserFollows {
+        binary follower_id PK,FK "BINARY(16)"
+        binary followee_id PK,FK "BINARY(16), CHECK follower_id <> followee_id"
+        datetime created_at
+    }
+
+    %% Account, Preferences & Social Graph
+    Users ||--|| UserPreferences : "has"
+    Users ||--o{ UserDietaryTags : "prefers"
+    DietaryTags ||--o{ UserDietaryTags : "selected in"
+    Users |o--o{ DietaryTags : "creates"
+    Units |o--o{ UserPreferences : "default mass unit"
+    Units |o--o{ UserPreferences : "default volume unit"
+    Users ||--o{ UserFollows : "follows"
+    Users ||--o{ UserFollows : "followed by"
+
+    %% Units, Ingredients, Allergens & Dietary Normalization (1NF)
+    Users |o--o{ Units : "creates"
+    Users |o--o{ Units : "updates"
+    Units ||--o{ Ingredients : "default unit of"
+    Ingredients |o--o{ Ingredients : "parent variant of"
+    Users |o--o{ Ingredients : "creates"
+    Users |o--o{ Ingredients : "updates"
+    Users |o--o{ Ingredients : "verifies"
+    Ingredients ||--o{ IngredientAllergens : "declares"
+    Allergens ||--o{ IngredientAllergens : "present in"
+    Ingredients ||--o{ IngredientDietaryTags : "satisfies"
+    DietaryTags ||--o{ IngredientDietaryTags : "labels ingredient"
+
+    %% Pantry Management (Enriched)
+    Users ||--o{ PantryItems : "owns"
+    Ingredients ||--o{ PantryItems : "identifies"
+    Units ||--o{ PantryItems : "measures"
+    PantryItems |o--o{ PantryItems : "split/transfer lineage"
+    Recipes |o--o{ PantryItems : "leftovers from"
+    Users |o--o{ PantryItems : "last checks"
+
+    %% Recipes, Tagging & Bookmarks
+    Users ||--o{ Recipes : "authors"
+    Users |o--o{ Recipes : "moderates"
+    Recipes |o--o{ Recipes : "remixed from"
+    Recipes ||--o{ RecipeIngredients : "requires"
+    Ingredients ||--o{ RecipeIngredients : "required by"
+    Units ||--o{ RecipeIngredients : "measures"
+    Recipes ||--o{ RecipeDietaryTags : "suitable for"
+    DietaryTags ||--o{ RecipeDietaryTags : "labels recipe"
+    Users ||--o{ SavedRecipes : "saves"
+    Recipes ||--o{ SavedRecipes : "saved by"
+    FeedPosts |o--o{ SavedRecipes : "inspired save"
+
+    %% Shopping Lists
+    Users ||--o{ ShoppingLists : "owns"
+    ShoppingLists ||--o{ ShoppingListItems : "contains"
+    Ingredients ||--o{ ShoppingListItems : "listed in"
+    Units ||--o{ ShoppingListItems : "measures"
+    ShoppingListItems |o--o| PantryItems : "creates lot on confirmation"
+    Recipes |o--o{ ShoppingListItems : "shortage from"
+
+    %% Consumption History
+    Users ||--o{ ConsumptionEvents : "records"
+    Users |o--o{ ConsumptionEvents : "corrects"
+    Recipes |o--o{ ConsumptionEvents : "cooked in"
+    ConsumptionEvents ||--|{ ConsumptionItems : "deducts via"
+    PantryItems ||--o{ ConsumptionItems : "drawn by"
+
+    %% Main Menu Cooking Feed
+    Users ||--o{ FeedPosts : "publishes"
+    Users |o--o{ FeedPosts : "moderates"
+    Recipes |o--o{ FeedPosts : "featured in"
+    ConsumptionEvents |o--o| FeedPosts : "shared as"
+    FeedPosts ||--o{ FeedPostImages : "attaches"
+    FeedPosts ||--o{ FeedPostLikes : "liked by"
+    Users ||--o{ FeedPostLikes : "likes"
+    FeedPosts ||--o{ FeedPostComments : "has"
+    Users ||--o{ FeedPostComments : "writes"
+    FeedPostComments |o--o{ FeedPostComments : "replies to"
+    Users ||--o{ FeedPostBookmarks : "bookmarks"
+    FeedPosts ||--o{ FeedPostBookmarks : "bookmarked by"
+```
+
+---
+
+## 3. Keys, Relationships, and Integrity Constraints [15 Points]
+
+### 3.1 Implemented Keys and Relationships
+
+Across the 14 implemented tables in `migrations/001_initial_schema.up.sql`, the schema enforces **14 primary keys** (including 5 composite primary keys on associative/junction tables) and **23 foreign keys**.
+
+- **1:1 identifying relationship:** `UserPreferences.user_id` is simultaneously the `PRIMARY KEY` and a `FOREIGN KEY` referencing `Users(user_id)` with `ON DELETE CASCADE`, guaranteeing at most one preference row per user; `UserRepository.create_with_preferences()` inserts both rows in a single transaction so every registered user has exactly one profile.
+- **0..1 : 0..1 optional relationship:** `ShoppingListItems.purchased_pantry_item_id` is nullable, carries a `UNIQUE` constraint (`uq_shopping_items_pantry_lot`), and references `PantryItems(pantry_item_id)` with `ON DELETE RESTRICT`, ensuring one confirmed shopping line maps to at most one pantry lot and a lot cannot be linked to multiple lines.
+- **1:N ownership and lookup relationships:** Non-unique foreign keys (`user_id`, `author_id`, `ingredient_id`, `unit_id`, `default_unit_id`, `created_by`, `recipe_id`) preserve 1:N cardinalities while supporting indexed access paths (`idx_pantry_user_expiration`, `idx_pantry_user_ingredient`, `idx_recipes_author`, `idx_shopping_lists_user_status`, `idx_consumption_user_date`).
+- **M:N associative and junction tables:** Composite primary keys on `RecipeIngredients(recipe_id, ingredient_id)`, `ShoppingListItems(list_id, ingredient_id)`, `ConsumptionItems(event_id, pantry_item_id)`, `UserDietaryTags(user_id, tag_id)`, and `RecipeDietaryTags(recipe_id, tag_id)` eliminate duplicate pairings while storing relationship attributes (`required_quantity`, `preparation_note`, `quantity`, `is_purchased`, `quantity_deducted`).
+
+| Table | Key / column(s) | Key type | Referenced table / column (referential actions) |
+| --- | --- | --- | --- |
+| `Users` | `user_id` | PK | — |
+| `Units` | `unit_id` | PK | — |
+| `DietaryTags` | `tag_id` | PK | — |
+| `UserPreferences` | `user_id` | PK, FK | `Users(user_id)` (`ON UPDATE RESTRICT ON DELETE CASCADE`) |
+| `Ingredients` | `ingredient_id` | PK | — |
+| `Ingredients` | `default_unit_id` | FK | `Units(unit_id)` (`ON UPDATE RESTRICT ON DELETE RESTRICT`) |
+| `Ingredients` | `created_by` | FK *(nullable)* | `Users(user_id)` (`ON UPDATE RESTRICT ON DELETE SET NULL`) |
+| `PantryItems` | `pantry_item_id` | PK | — |
+| `PantryItems` | `user_id` | FK | `Users(user_id)` (`ON UPDATE RESTRICT ON DELETE RESTRICT`) |
+| `PantryItems` | `ingredient_id` | FK | `Ingredients(ingredient_id)` (`ON UPDATE RESTRICT ON DELETE RESTRICT`) |
+| `PantryItems` | `unit_id` | FK | `Units(unit_id)` (`ON UPDATE RESTRICT ON DELETE RESTRICT`) |
+| `Recipes` | `recipe_id` | PK | — |
+| `Recipes` | `author_id` | FK | `Users(user_id)` (`ON UPDATE RESTRICT ON DELETE RESTRICT`) |
+| `ShoppingLists` | `list_id` | PK | — |
+| `ShoppingLists` | `user_id` | FK | `Users(user_id)` (`ON UPDATE RESTRICT ON DELETE RESTRICT`) |
+| `ConsumptionEvents` | `event_id` | PK | — |
+| `ConsumptionEvents` | `user_id` | FK | `Users(user_id)` (`ON UPDATE RESTRICT ON DELETE RESTRICT`) |
+| `ConsumptionEvents` | `recipe_id` | FK *(nullable)* | `Recipes(recipe_id)` (`ON UPDATE RESTRICT ON DELETE SET NULL`) |
+| `RecipeIngredients` | `(recipe_id, ingredient_id)` | Composite PK | — |
+| `RecipeIngredients` | `recipe_id` | FK | `Recipes(recipe_id)` (`ON UPDATE RESTRICT ON DELETE CASCADE`) |
+| `RecipeIngredients` | `ingredient_id` | FK | `Ingredients(ingredient_id)` (`ON UPDATE RESTRICT ON DELETE RESTRICT`) |
+| `RecipeIngredients` | `unit_id` | FK | `Units(unit_id)` (`ON UPDATE RESTRICT ON DELETE RESTRICT`) |
+| `ShoppingListItems` | `(list_id, ingredient_id)` | Composite PK | — |
+| `ShoppingListItems` | `list_id` | FK | `ShoppingLists(list_id)` (`ON UPDATE RESTRICT ON DELETE CASCADE`) |
+| `ShoppingListItems` | `ingredient_id` | FK | `Ingredients(ingredient_id)` (`ON UPDATE RESTRICT ON DELETE RESTRICT`) |
+| `ShoppingListItems` | `unit_id` | FK | `Units(unit_id)` (`ON UPDATE RESTRICT ON DELETE RESTRICT`) |
+| `ShoppingListItems` | `purchased_pantry_item_id` | FK, UK *(nullable)* | `PantryItems(pantry_item_id)` (`ON UPDATE RESTRICT ON DELETE RESTRICT`) |
+| `ConsumptionItems` | `(event_id, pantry_item_id)` | Composite PK | — |
+| `ConsumptionItems` | `event_id` | FK | `ConsumptionEvents(event_id)` (`ON UPDATE RESTRICT ON DELETE CASCADE`) |
+| `ConsumptionItems` | `pantry_item_id` | FK | `PantryItems(pantry_item_id)` (`ON UPDATE RESTRICT ON DELETE RESTRICT`) |
+| `UserDietaryTags` | `(user_id, tag_id)` | Composite PK | — |
+| `UserDietaryTags` | `user_id` | FK | `Users(user_id)` (`ON UPDATE RESTRICT ON DELETE CASCADE`) |
+| `UserDietaryTags` | `tag_id` | FK | `DietaryTags(tag_id)` (`ON UPDATE RESTRICT ON DELETE RESTRICT`) |
+| `RecipeDietaryTags` | `(recipe_id, tag_id)` | Composite PK | — |
+| `RecipeDietaryTags` | `recipe_id` | FK | `Recipes(recipe_id)` (`ON UPDATE RESTRICT ON DELETE CASCADE`) |
+| `RecipeDietaryTags` | `tag_id` | FK | `DietaryTags(tag_id)` (`ON UPDATE RESTRICT ON DELETE RESTRICT`) |
+
+*Planned keys in `docs/er_diagram.md` (`003+`):* Composite PKs on `IngredientAllergens(ingredient_id, allergen_id)`, `IngredientDietaryTags(ingredient_id, tag_id)`, `SavedRecipes(user_id, recipe_id)`, `FeedPostLikes(post_id, user_id)`, `FeedPostBookmarks(user_id, post_id)`, and `UserFollows(follower_id, followee_id)`; nullable `UNIQUE` FK `FeedPosts.consumption_event_id` (1:1 verified cook); generated-column `UNIQUE` `FeedPostImages.cover_post_id` (at most one cover image per post); and nullable `ON DELETE SET NULL` references (`FeedPosts.recipe_id`, `SavedRecipes.source_post_id`, `PantryItems.source_recipe_id`, `ShoppingListItems.source_recipe_id`, `Recipes.parent_recipe_id`) for `FR-19` deletion safety.
+
+### 3.2 Integrity Constraints and Business Rules
+
+All single-row invariants below are enforced directly by MySQL 8 InnoDB in `migrations/001_initial_schema.up.sql` (see Section 2.2 for exact DDL).
+
+| Table / column | Constraint | Purpose / business rule |
+| --- | --- | --- |
+| `Users.normalized_email` | `NOT NULL`, `uq_users_normalized_email` (`UNIQUE`), `utf8mb4_bin`, `chk_users_email_nonblank` | Guarantee one account per case-normalized e-mail with deterministic binary comparison and reject blank strings. |
+| `Users.full_name`, `password_hash` | `NOT NULL`, `chk_users_full_name_nonblank` | Require a nonblank display name and Argon2id PHC password hash for every registered account. |
+| `Users.role`, `is_active`, `token_version` | `ENUM('member','admin')`, `chk_users_is_active` (`0` or `1`), `NOT NULL` defaults | Enforce valid access roles, boolean active flag, and monotonic JWT revocation counter. |
+| `UserPreferences.expiry_alert_days`, `preferred_sort_order` | `NOT NULL`, defaults (`7`, `'expiry'`), `ENUM('expiry','title','prep_time')`, `chk_user_preferences_expiry_days` (`<= 365`) | Keep member expiry alert windows within 0–365 days (`SMALLINT UNSIGNED` prevents negatives) and restrict sort defaults to valid options. |
+| `Units.symbol`, `full_name`, `base_multiplier` | `NOT NULL`, `uq_units_symbol`, `uq_units_full_name`, `chk_units_symbol_nonblank`, `chk_units_full_name_nonblank`, `chk_units_base_multiplier` (`> 0`) | Prevent duplicate or blank unit definitions and non-positive conversion multipliers. |
+| `DietaryTags.name` | `NOT NULL`, `uq_dietary_tags_name`, `chk_dietary_tags_name_nonblank` | Maintain a canonical, deduplicated dictionary of dietary labels. |
+| `Ingredients.name`, `category`, `default_unit_id`, `created_by` | `NOT NULL`, `uq_ingredients_name`, `chk_ingredients_name_nonblank`, `chk_ingredients_category_nonblank`, `ON DELETE SET NULL` on `created_by` | Prevent duplicate or blank canonical ingredients and preserve catalog entries if the creating admin account is deleted (`FR-19`). |
+| `PantryItems.initial_quantity`, `remaining_quantity`, `storage_location` | `NOT NULL`, `chk_pantry_initial_quantity` (`> 0`), `chk_pantry_remaining_quantity` (`0 <= remaining <= initial`), `chk_pantry_location_nonblank` | Ensure positive initial lot sizes, prevent over-restoration or negative stock balances, and require a storage location (`FR-05`). |
+| `Recipes.title`, `base_servings`, `prep_time_in_minutes`, `instructions`, `status` | `NOT NULL`, `chk_recipes_title_nonblank`, `chk_recipes_base_servings` (`> 0`), `chk_recipes_prep_time`, `chk_recipes_published_instructions` | Require positive servings and optional positive prep time; allow blank instructions on drafts while requiring nonblank instructions on published recipes (`FR-07`). |
+| `ShoppingLists.title`, `status` | `NOT NULL`, `chk_shopping_lists_title_nonblank`, `ENUM('open','archived')` | Require a nonblank list title and enforce valid archive lifecycle states (`FR-11`). |
+| `ShoppingListItems.quantity`, `is_purchased`, `purchased_pantry_item_id` | `chk_shopping_items_quantity` (`> 0`), `chk_shopping_items_is_purchased`, `uq_shopping_items_pantry_lot`, `chk_shopping_items_confirmation` | Enforce positive quantities, one linked lot per confirmed purchase, and prohibit linking a pantry lot unless `is_purchased = 1` (`FR-12`, `FR-14`). |
+| `ConsumptionEvents.event_type`, `servings_cooked`, `recipe_id` | `chk_consumption_event_shape`, `ON DELETE SET NULL` on `recipe_id` | Require positive `servings_cooked` for cooking events and `NULL` for direct consumption while preserving historical events if a recipe is deleted (`FR-15`–`17`, `FR-19`). |
+| `ConsumptionItems.quantity_deducted` | `NOT NULL`, `chk_consumption_items_quantity` (`> 0`), `ON DELETE RESTRICT` on `pantry_item_id` | Guarantee positive lot deductions and prevent deletion of pantry lots referenced by consumption history (`FR-05`, `FR-15`). |
+| `RecipeIngredients.required_quantity` | `NOT NULL`, `chk_recipe_ingredients_quantity` (`> 0`) | Require strictly positive ingredient amounts on every recipe line (`FR-08`). |
+
+**Service-layer multi-row integrity rules (`smart_pantry/services/`):** Rules that span multiple tables or rows are enforced inside explicit MySQL transactions: measurement-dimension compatibility (`u.measurement_type = du.measurement_type`) for pantry lots, recipe lines, and shopping items; blocking unit dimension/multiplier edits and ingredient default-unit dimension changes while dependent records exist (`CatalogService`); verifying nonblank instructions and at least one `RecipeIngredients` line before publishing and requiring unpublishing before deleting a recipe (`RecipeService` — adding a `FOR UPDATE` row lock and blocking last-line removal on already-published recipes remains planned hardening); enforcing owner-scoped access (`NFR-02`); locking ingredient/unit edits and enforcing restoration capacity on referenced pantry lots while restricting deletion to zero-balance unreferenced lots (`PantryService`); idempotent row-locked purchase confirmation (`ShoppingService.confirm_purchase`, `FR-14`, `NFR-08`); and 5-step FK-safe account deletion (`UserRepository.delete_account_cascade`, `FR-19`).
+
+### 3.3 Integrity Constraint Verification
+
+> *Provide representative verification examples for important constraints. Show the SQL operation, expected behavior and actual result, with supporting output. Use test data and avoid leaving invalid or unwanted records.*
+
+| Constraint / test | SQL operation or reference | Expected result | Actual result / evidence |
+| --- | --- | --- | --- |
+| | | | |
+| | | | |
+| | | | |
+| | | | |
+
+---
+
+## 4. Data Population and Consistency [10 Points]
+
+### 4.1 Data Sources and Population Methods
+
+All data is original and synthetically generated using curated culinary lookup tables (`migrations/002_reference_data.up.sql`, `smart_pantry/seed_data.py`) and a deterministic fixed-seed Python generator (`smart_pantry/seed_generator.py`, default seed `20261201`, fixed reference date `2026-12-01`) with no external copyrighted datasets. Migration `002_reference_data.up.sql` inserts baseline reference rows (`10 Units`, `6 DietaryTags`, `25 Ingredients`), and running `python manage.py seed functional --reset` loads the complete **9,162-row** 14-table functional dataset shown below (verified offline via `python manage.py seed verify-dry-run` with **0 integrity issues**).
+
+| Table | Source / generation method | Planned rows (M2) | Inserted rows (M3) |
+| --- | --- | ---: | ---: |
+| `Units` | Curated unit dictionary (`002_reference_data.up.sql` & `seed_data.py`) | 5 | 10 |
+| `DietaryTags` | Curated dietary labels (6 in `002_reference_data.up.sql` + 2 in `seed_data.py`) | 8 | 8 |
+| `Users` | Fixed-seed Python generator (`seed_generator.py`; 100 members, 2 admins, Argon2id hashes, UUIDv7) | 102 | 102 |
+| `UserPreferences` | Fixed-seed 1:1 profile per user (`seed_generator.py`) | 102 | 102 |
+| `Ingredients` | Curated original grocery catalog (25 in `002_reference_data.up.sql`, expanded to 120 in `seed_data.py`) | 120 | 120 |
+| `PantryItems` | Fixed-seed household lots covering fresh, expiring, expired, depleted & undated stock (`seed_generator.py`) | 3,000 | 3,000 |
+| `Recipes` | Fixed-seed original fictional recipes (drafts, published, moderated) (`seed_generator.py`) | 200 | 200 |
+| `RecipeIngredients` | Fixed-seed compatible-unit recipe lines (`seed_generator.py`) | 1,600 | 1,600 |
+| `UserDietaryTags` | Fixed-seed subset of member dietary preferences (`seed_generator.py`) | 80 | 80 |
+| `RecipeDietaryTags` | Ingredient-consistent recipe tag assignments (`seed_generator.py`) | 260 | 260 |
+| `ShoppingLists` | Fixed-seed open and archived member shopping lists (`seed_generator.py`) | 180 | 180 |
+| `ShoppingListItems` | Fixed-seed pending, marked, and confirmed lines with distinct lot links (`seed_generator.py`) | 1,200 | 1,200 |
+| `ConsumptionEvents` | Fixed-seed cooking and direct consumption headers across months (`seed_generator.py`) | 600 | 600 |
+| `ConsumptionItems` | Fixed-seed positive FIFO lot deductions (`created_at, pantry_item_id`) preserving lot balance invariants (`seed_generator.py`; FEFO alignment planned with Consumption service) | 1,800 | 1,800 |
+| `Allergens`, `IngredientAllergens`, `IngredientDietaryTags`, `SavedRecipes`, `FeedPosts`, `FeedPostImages`, `FeedPostLikes`, `FeedPostComments`, `FeedPostBookmarks`, `UserFollows` *(10 Extended ER tables)* | Planned seed extension following migration `003+` | *N/A (post-M2)* | 0 |
+
+**Differences from Milestone 2 plan:** The only count change across the 14 Milestone 2 tables is `Units` increasing from 5 to 10 (`g`, `kg`, `mg`, `ml`, `l`, `tsp`, `tbsp`, `cup`, `pc`, `dozen`) to support realistic culinary recipes. In addition to the 9,162-row functional dataset above, `smart_pantry/seed_generator.py` implements scale benchmark loaders (`manage.py seed benchmark-pantry --rows 100000` and `manage.py seed benchmark-recipes --lines 50000`) for `NFR-04` and `NFR-05` latency verification.
+
+### 4.2 Data Population Implementation
+
+Data population runs in two deterministic, idempotent stages via `manage.py`:
+
+1. **Reference migration (`migrations/002_reference_data.up.sql`):** Applied automatically by `python manage.py db upgrade` to seed baseline units (IDs `1..10`), dietary tags (`1..6`), and 25 core ingredients (`1..25`).
+2. **Functional & benchmark seeding (`smart_pantry/seed_data.py`, `smart_pantry/seed_generator.py`):** Invoked via CLI commands that validate referential, owner, unit-dimension, and quantity invariants (`validate_dataset_integrity()`) before executing batch parameterized `INSERT` statements (`cursor.executemany`) inside a single transaction in parent-to-child FK order:
+
+```powershell
+# Apply schema + reference data migrations
+python manage.py db upgrade
+
+# Offline integrity verification of generated functional dataset
+python manage.py seed verify-dry-run
+
+# Reset transactional tables in reverse FK order and load all 14 tables
+python manage.py seed functional --reset
+
+# Optional scale benchmark fixtures (NFR-04 / NFR-05)
+python manage.py seed benchmark-pantry --rows 100000
+python manage.py seed benchmark-recipes --lines 50000
+```
+
+Representative SQL from `migrations/002_reference_data.up.sql`:
+
+```sql
+INSERT INTO Units (unit_id, symbol, full_name, measurement_type, base_multiplier) VALUES
+    (1, 'g', 'gram', 'mass', 1.000000),
+    (2, 'kg', 'kilogram', 'mass', 1000.000000),
+    (3, 'mg', 'milligram', 'mass', 0.001000),
+    (4, 'ml', 'milliliter', 'volume', 1.000000),
+    (5, 'l', 'liter', 'volume', 1000.000000),
+    (6, 'tsp', 'teaspoon', 'volume', 5.000000),
+    (7, 'tbsp', 'tablespoon', 'volume', 15.000000),
+    (8, 'cup', 'metric cup', 'volume', 250.000000),
+    (9, 'pc', 'piece', 'count', 1.000000),
+    (10, 'dozen', 'dozen', 'count', 12.000000);
+
+INSERT INTO DietaryTags (tag_id, name) VALUES
+    (1, 'Vegan'), (2, 'Vegetarian'), (3, 'Gluten-Free'),
+    (4, 'Dairy-Free'), (5, 'Nut-Free'), (6, 'Egg-Free');
+```
+
+Representative batch insertion from `smart_pantry/seed_generator.py` (`load_functional_dataset`):
+
+```python
+with connection.cursor() as cursor:
+    cursor.executemany(
+        """
+        INSERT INTO Users (
+            user_id, full_name, normalized_email, password_hash,
+            role, is_active, token_version, created_at, updated_at
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        [
+            (
+                u["user_id_bytes"], u["full_name"], u["normalized_email"],
+                u["password_hash"], u["role"], u["is_active"],
+                u["token_version"], u["created_at"], u["updated_at"],
+            )
+            for u in dataset.users
+        ],
+    )
+    # ... (UserPreferences, Ingredients, UserDietaryTags, Recipes, RecipeIngredients, RecipeDietaryTags) ...
+    cursor.executemany(
+        """
+        INSERT INTO PantryItems (
+            pantry_item_id, user_id, ingredient_id, unit_id,
+            initial_quantity, remaining_quantity, storage_location,
+            expiration_date, created_at, updated_at
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        [
+            (
+                p["pantry_item_id"], p["user_id_bytes"], p["ingredient_id"],
+                p["unit_id"], p["initial_quantity"], p["remaining_quantity"],
+                p["storage_location"], p["expiration_date"],
+                p["created_at"], p["updated_at"],
+            )
+            for p in dataset.pantry_items
+        ],
+    )
+```
+
+### 4.3 Data Consistency and Evidence
+
+> *Explain how the populated data preserves relationships and constraints and supports realistic application scenarios. Include representative sample records, related-record query outputs or screenshots demonstrating consistency.*
+
+
+
+---
+
+## 5. Flask Application Structure and Configuration [10 Points]
+
+### 5.1 Implemented Technology Stack
+
+| Component | Technology / library used |
+| --- | --- |
+| Back-end framework | Python 3.11+, Flask 3.1.3 (Application Factory + Blueprints; layered MVC architecture) |
+| Relational DBMS | MySQL 8.4 (InnoDB; MySQL ≥ 8.0.16 enforced; no SQLite) |
+| Database driver | `mysqlclient` (`>=2.2,<3`, `MySQLdb` with `DictCursor`, handwritten parameterized `%s` SQL; no ORM) |
+| Front-end technologies | HTML5, Bulma CSS 1.0.4, custom stylesheet (`static/css/site.css`), vanilla JavaScript (`static/js/navbar.js`, `static/js/shopping.js`) |
+| Template engine | Jinja2 (bundled with Flask; server-rendered views with shared `layout.html` and `_form_macros.html`) |
+| Additional libraries | `python-dotenv` (`>=1.0,<2`), `argon2-cffi` (`>=23.1,<26`, Argon2id password hashing), `PyJWT` (`>=2.9,<3`, `HS256` signed JWT cookies), `itsdangerous` (timed CSRF tokens), `decimal.Decimal` (exact numeric math), `unittest` (test suite) |
+
+### 5.2 Flask Project Structure
+
+```text
+smart-pantry-platform/
+├── manage.py                           # CLI for migrations, seeding, benchmarks, and dev server
+├── requirements.txt                    # Pinned Python dependencies (Flask, mysqlclient, etc.)
+├── .env.example                        # Template for environment-backed settings (no secrets)
+├── migrations/
+│   ├── 001_initial_schema.up.sql       # 14-table InnoDB schema DDL
+│   ├── 001_initial_schema.down.sql     # Reverse-FK schema drop script
+│   ├── 002_reference_data.up.sql       # Stable Units, DietaryTags, and 25 core Ingredients
+│   └── 002_reference_data.down.sql     # Reference data rollback
+├── scripts/
+│   └── backup_restore.py               # Logical MySQL dump/restore helper
+├── smart_pantry/
+│   ├── __init__.py                     # Exports create_app()
+│   ├── __main__.py                     # `python -m smart_pantry` server entrypoint
+│   ├── app.py                          # Flask application factory & Blueprint registration
+│   ├── config.py                       # Environment-backed Config & TestConfig classes
+│   ├── seed_data.py                    # Curated units, dietary tags, and 120 ingredients
+│   ├── seed_generator.py               # Deterministic functional & benchmark dataset loaders
+│   ├── benchmark.py                    # p95 latency benchmark & MySQL EXPLAIN analyzer
+│   ├── core/
+│   │   ├── database.py                 # mysqlclient connection, g.db lifecycle, transaction()
+│   │   ├── errors.py                   # ApplicationError hierarchy & HTML/JSON error handlers
+│   │   ├── identifiers.py              # RFC 9562 UUIDv7 generation & BINARY(16) codecs
+│   │   ├── migration_runner.py         # Ordered .up.sql/.down.sql runner & schema_migrations
+│   │   └── security.py                 # Argon2id, HttpOnly JWT cookies, CSRF, RBAC decorators
+│   ├── models/                         # Domain dataclasses & input validators (account, pantry, recipe, shopping)
+│   ├── repositories/                   # Handwritten parameterized SQL (user, preference, catalog, pantry, recipe, shopping)
+│   ├── services/                       # Transaction-owning business workflows (account, catalog, pantry, recipe, shopping)
+│   └── controllers/                    # Flask Blueprints & routes (main, auth, admin, ingredients, pantry, recipes, shopping)
+├── templates/
+│   ├── layout.html, home.html, error.html, _form_macros.html
+│   ├── auth/                           # register.html, login.html, account.html
+│   ├── admin/                          # users.html
+│   ├── ingredients/                    # index.html, detail.html, form.html, units.html, unit_form.html
+│   ├── pantry/                         # index.html, form.html
+│   ├── recipes/                        # index.html, mine.html, detail.html, form.html
+│   └── shopping/                       # index.html, show.html, shortages.html, _recipe_form.html
+├── static/
+│   ├── css/site.css                    # Custom responsive styling layered over Bulma
+│   └── js/                             # navbar.js, shopping.js
+├── tests/                              # Offline unit/controller/security tests & live MySQL tests
+└── docs/                               # Canonical .docx specs, er_diagram.md, Milestone3.md, architecture docs
+```
+
+**Architectural separation:** Controllers parse HTTP form/JSON inputs, enforce `@login_required` / `@role_required` and CSRF checks, and delegate to **services**. Services own MySQL transaction boundaries (`with transaction():`) and cross-table business rules, while **repositories** contain all handwritten parameterized SQL and never commit independently.
+
+### 5.3 Application Configuration
+
+Configuration is loaded from `.env` (git-ignored) via `python-dotenv` in `smart_pantry/config.py`. All secrets (`SECRET_KEY`, `DB_PASSWORD`) and host/port parameters are injected through environment variables with safe local defaults; `HttpOnly` and `SameSite=Lax` cookie protections are enabled by default, and `SESSION_COOKIE_SECURE` is controlled via `COOKIE_SECURE`.
+
+```python
+# Excerpt from smart_pantry/config.py (sensitive values supplied via .env)
+class Config:
+    SECRET_KEY = os.getenv("SECRET_KEY", "dev-only-change-me")
+    DEBUG = _as_bool(os.getenv("FLASK_DEBUG"), default=False)
+
+    DB_HOST = os.getenv("DB_HOST", "127.0.0.1")
+    DB_PORT = int(os.getenv("DB_PORT", "3306"))
+    DB_NAME = os.getenv("DB_NAME", "smart_pantry")
+    DB_USER = os.getenv("DB_USER", "smart_pantry_app")
+    DB_PASSWORD = os.getenv("DB_PASSWORD", "")
+    DB_CONNECT_TIMEOUT = int(os.getenv("DB_CONNECT_TIMEOUT", "5"))
+
+    JWT_COOKIE_NAME = os.getenv("JWT_COOKIE_NAME", "pantry_access_token")
+    JWT_EXPIRATION_SECONDS = int(os.getenv("JWT_EXPIRATION_SECONDS", "1800"))
+    JWT_ALGORITHM = "HS256"
+
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SAMESITE = "Lax"
+    SESSION_COOKIE_SECURE = _as_bool(os.getenv("COOKIE_SECURE"), default=False)
+
+    CSRF_COOKIE_NAME = os.getenv("CSRF_COOKIE_NAME", "pantry_csrf_token")
+    CSRF_MAX_AGE_SECONDS = int(os.getenv("CSRF_MAX_AGE_SECONDS", "7200"))
+```
+
+`smart_pantry/app.py` wires database teardown, authentication/CSRF hooks, centralized error handlers, optional test service overrides, and all 7 Blueprints inside the `create_app()` factory:
+
+```python
+# Source: smart_pantry/app.py
+def create_app(
+    config_object=None,
+    *,
+    user_loader=None,
+    catalog_service=None,
+    pantry_service=None,
+):
+    """Create and configure the Recipe and Smart Pantry Flask app."""
+    app = Flask(
+        __name__,
+        template_folder=str(ROOT_DIR / "templates"),
+        static_folder=str(ROOT_DIR / "static"),
+    )
+    app.config.from_object(Config)
+    if config_object is not None:
+        if isinstance(config_object, dict):
+            app.config.from_mapping(config_object)
+        else:
+            app.config.from_object(config_object)
+
+    database.init_app(app)
+    security.init_app(app, user_loader=user_loader)
+    errors.register_error_handlers(app)
+    if catalog_service is not None:
+        app.extensions["catalog_service"] = catalog_service
+    if pantry_service is not None:
+        app.extensions["pantry_service"] = pantry_service
+    app.add_url_rule("/", endpoint="home_page", view_func=home_page)
+    app.register_blueprint(auth_bp)
+    app.register_blueprint(admin_bp)
+    app.register_blueprint(ingredients_bp)
+    app.register_blueprint(pantry_bp)
+    app.register_blueprint(recipes_bp)
+    app.register_blueprint(shopping_bp)
+    app.register_blueprint(shortage_bp)
+    return app
+```
+
+The application is initialized and started locally with `pip install -r requirements.txt`, `python manage.py db upgrade`, and `python manage.py run` (or `flask --app smart_pantry run --debug` / `python -m smart_pantry`).
+
+---
+
+## 6. Database Connectivity and Raw SQL Integration [15 Points]
+
+### 6.1 Database Connection Implementation
+
+Database connectivity is implemented in `smart_pantry/core/database.py` using `mysqlclient` (`MySQLdb`) configured with `charset="utf8mb4"`, `use_unicode=True`, `DictCursor`, and `autocommit=False`. One connection is lazily opened per Flask request and stored in `flask.g.db` via `get_db()`. On application context teardown, `close_db()` rolls back any uncommitted work and closes the socket. Multi-statement writes wrap repository calls in the `transaction()` context manager, guaranteeing atomic commit-or-rollback behavior.
+
+```python
+# Source: smart_pantry/core/database.py
+from contextlib import contextmanager
+from typing import Iterator
+from flask import current_app, g
+
+
+def _mysql_driver():
+    try:
+        import MySQLdb
+        import MySQLdb.cursors
+    except ImportError as exc:  # pragma: no cover - depends on local setup
+        raise RuntimeError(
+            "mysqlclient is not installed. Run: pip install -r requirements.txt"
+        ) from exc
+    return MySQLdb, MySQLdb.cursors
+
+
+def connect_from_config(config):
+    """Open a UTF-8 MySQL connection using a Flask-style config mapping."""
+    mysql, cursors = _mysql_driver()
+    return mysql.connect(
+        host=config["DB_HOST"],
+        port=int(config["DB_PORT"]),
+        user=config["DB_USER"],
+        passwd=config["DB_PASSWORD"],
+        db=config["DB_NAME"],
+        charset="utf8mb4",
+        use_unicode=True,
+        connect_timeout=int(config["DB_CONNECT_TIMEOUT"]),
+        cursorclass=cursors.DictCursor,
+        autocommit=False,
+    )
+
+
+def get_db():
+    """Return one lazily-created database connection per Flask request."""
+    if "db" not in g:
+        g.db = connect_from_config(current_app.config)
+    return g.db
+
+
+def close_db(_error=None) -> None:
+    """Roll back unfinished work and close the request connection."""
+    connection = g.pop("db", None)
+    if connection is None:
+        return
+    try:
+        connection.rollback()
+    finally:
+        connection.close()
+
+
+@contextmanager
+def transaction(connection=None) -> Iterator:
+    """Commit a service operation or roll it back completely on failure."""
+    connection = connection or get_db()
+    try:
+        yield connection
+    except Exception:
+        connection.rollback()
+        raise
+    else:
+        connection.commit()
+
+
+def init_app(app) -> None:
+    app.teardown_appcontext(close_db)
+```
+
+### 6.2 Raw SQL Query Implementation
+
+Every database operation in Flask uses handwritten parameterized SQL (`%s` placeholders) with allowlisted `ORDER BY` clauses. Planned queries **Q-01 through Q-04** from Milestone 2 are implemented and executed through Flask; **Q-05** (FEFO consumption allocation, `FR-15`–`17`) and **Q-06** (monthly consumption summary, `FR-18`) remain planned for the Consumption module.
+
+| Query ID / purpose | Related FR ID(s) | Tables involved | SQL operation | Source file |
+| --- | --- | --- | --- | --- |
+| Q-01: Compatible-unit pantry totals, expiry classification & status counts | FR-05, FR-06 | `PantryItems`, `Ingredients`, `Units`, `UserPreferences` | `SELECT` (`SUM`/`CASE`, `MIN`, `GROUP BY`) | `smart_pantry/repositories/pantry_repository.py` |
+| Q-02: Visible recipe search with multi-tag dietary filtering | FR-03, FR-09 | `Recipes`, `RecipeDietaryTags`, `DietaryTags` *(default tags loaded via `UserPreferences`/`UserDietaryTags`)* | `SELECT` (nested `NOT EXISTS`, allowlisted `ORDER BY`) | `smart_pantry/repositories/recipe_repository.py` |
+| Q-03: Pantry-to-recipe matching & soon-expiring stock ranking | FR-06, FR-08, FR-10 | `Recipes`, `RecipeIngredients`, `PantryItems`, `Ingredients`, `Units`, `RecipeDietaryTags` *(preferences via `UserPreferences`/`UserDietaryTags`)* | `SELECT` (CTEs, `SUM() OVER()` FIFO window — FEFO alignment planned, `LEFT JOIN`) | `smart_pantry/repositories/recipe_repository.py` |
+| Q-04: Recipe shortage computation for selected servings | FR-08, FR-10, FR-13 | `Recipes`, `RecipeIngredients`, `PantryItems`, `Ingredients`, `Units`, `ShoppingListItems` | `SELECT` (CTEs `needed`/`stock`, `GREATEST`) | `smart_pantry/repositories/shopping_repository.py`, `recipe_repository.py` |
+| Auth-01: Atomic account registration with default preferences | FR-01 | `Users`, `UserPreferences` | `INSERT` (transactional) | `smart_pantry/repositories/user_repository.py` |
+| Auth-02: FK-safe account deletion preserving catalog & others' history | FR-19 | `ConsumptionEvents`, `ShoppingLists`, `PantryItems`, `Recipes`, `Users` | `DELETE` (5-step ordered) | `smart_pantry/repositories/user_repository.py` |
+| Cat-01: Ingredient search & reference-guarded unit maintenance | FR-04 | `Ingredients`, `Units`, `PantryItems`, `RecipeIngredients`, `ShoppingListItems` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | `smart_pantry/repositories/catalog_repository.py` |
+| Pantry-01: Deferred-join paginated pantry lot listing | FR-05 | `PantryItems`, `Ingredients`, `Units`, `ConsumptionItems`, `ShoppingListItems` | `SELECT` (deferred join + `LIMIT`/`OFFSET`) | `smart_pantry/repositories/pantry_repository.py` |
+| Shop-01: Locked idempotent purchase confirmation into pantry | FR-14 | `ShoppingLists`, `ShoppingListItems`, `PantryItems` | `SELECT ... FOR UPDATE`, `INSERT`, `UPDATE` | `smart_pantry/repositories/shopping_repository.py` |
+
+**Example 1 — Q-01 Compatible-Unit Usable Pantry Aggregation (`smart_pantry/repositories/pantry_repository.py`):** `build_aggregation_query()` constructs parameterized SQL that converts every compatible owned lot to its ingredient's default unit and computes usable, available, expiring, and expired totals alongside lot counts and earliest usable expiration date; `aggregate_usable_inventory()` executes it on the request connection.
+
+```python
+# Excerpt from PantryRepository.build_aggregation_query() & aggregate_usable_inventory()
+sql = f"""
+    SELECT
+        i.ingredient_id,
+        i.name AS ingredient_name,
+        i.category AS ingredient_category,
+        du.unit_id AS canonical_unit_id,
+        du.symbol AS canonical_unit_symbol,
+        du.measurement_type,
+        COALESCE(SUM(CASE
+            WHEN p.remaining_quantity > 0
+             AND (p.expiration_date IS NULL OR p.expiration_date >= %s)
+             AND u.measurement_type = du.measurement_type
+            THEN (p.remaining_quantity * u.base_multiplier) / du.base_multiplier
+            ELSE 0 END), 0) AS usable_quantity,
+        COALESCE(SUM(CASE
+            WHEN p.remaining_quantity > 0
+             AND (p.expiration_date IS NULL OR p.expiration_date > %s)
+             AND u.measurement_type = du.measurement_type
+            THEN (p.remaining_quantity * u.base_multiplier) / du.base_multiplier
+            ELSE 0 END), 0) AS available_quantity,
+        COALESCE(SUM(CASE
+            WHEN p.remaining_quantity > 0
+             AND p.expiration_date IS NOT NULL
+             AND p.expiration_date >= %s
+             AND p.expiration_date <= %s
+             AND u.measurement_type = du.measurement_type
+            THEN (p.remaining_quantity * u.base_multiplier) / du.base_multiplier
+            ELSE 0 END), 0) AS expiring_quantity,
+        COALESCE(SUM(CASE
+            WHEN p.remaining_quantity > 0
+             AND p.expiration_date IS NOT NULL
+             AND p.expiration_date < %s
+             AND u.measurement_type = du.measurement_type
+            THEN (p.remaining_quantity * u.base_multiplier) / du.base_multiplier
+            ELSE 0 END), 0) AS expired_quantity,
+        -- ... (usable, expiring, expired, depleted, unknown-expiry & incompatible lot counts) ...
+        MIN(CASE
+            WHEN p.remaining_quantity > 0
+             AND p.expiration_date IS NOT NULL
+             AND p.expiration_date >= %s
+             AND u.measurement_type = du.measurement_type
+            THEN p.expiration_date
+            ELSE NULL END) AS earliest_usable_expiry
+    FROM PantryItems p
+    INNER JOIN Ingredients i ON i.ingredient_id = p.ingredient_id
+    INNER JOIN Units u ON u.unit_id = p.unit_id
+    INNER JOIN Units du ON du.unit_id = i.default_unit_id
+    {where_clause}
+    GROUP BY
+        i.ingredient_id, i.name, i.category,
+        du.unit_id, du.symbol, du.measurement_type
+    ORDER BY
+        (earliest_usable_expiry IS NULL) ASC,
+        earliest_usable_expiry ASC,
+        i.name ASC,
+        i.ingredient_id ASC
+"""
+# Executed in PantryRepository.aggregate_usable_inventory():
+with connection.cursor() as cursor:
+    cursor.execute(sql, params)
+    return [_row_to_ingredient_total(row) for row in cursor.fetchall()]
+```
+
+**Example 2 — Q-02 Visible Recipe Search with Relational-Division Tag Filter (`smart_pantry/repositories/recipe_repository.py`):** Restricts drafts to their author, escapes `LIKE` wildcards, enforces all requested dietary tags via nested `NOT EXISTS`, and selects `ORDER BY` strictly from `_SORT_SQL`.
+
+```python
+if required_tag_ids:
+    conditions.append(
+        f"""NOT EXISTS (
+            SELECT 1 FROM ({_tag_union(required_tag_ids)}) rt
+            WHERE NOT EXISTS (
+                SELECT 1 FROM RecipeDietaryTags rdt
+                WHERE rdt.recipe_id = r.recipe_id AND rdt.tag_id = rt.tag_id
+            )
+        )"""
+    )
+    params.extend(int(tag_id) for tag_id in required_tag_ids)
+
+with connection.cursor() as cursor:
+    cursor.execute(
+        f"""SELECT {_RECIPE_COLUMNS} FROM Recipes r
+            WHERE {where_sql}
+            ORDER BY {_SORT_SQL[sort_order]}
+            LIMIT %s OFFSET %s""",
+        (*params, limit, offset),
+    )
+    rows = cursor.fetchall()
+```
+
+**Example 3 — Q-04 Scaled Recipe Shortage Calculation (`smart_pantry/repositories/shopping_repository.py`):** Scales recipe requirements to requested servings in base units and compares them against unexpired compatible pantry stock.
+
+```python
+with connection.cursor() as cursor:
+    cursor.execute(
+        """
+        WITH needed AS (
+            SELECT ri.ingredient_id,
+                   ROUND(ri.required_quantity * %s / r.base_servings, 6)
+                       * u.base_multiplier AS base_quantity
+            FROM Recipes r
+            JOIN RecipeIngredients ri ON ri.recipe_id = r.recipe_id
+            JOIN Units u ON u.unit_id = ri.unit_id
+            WHERE r.recipe_id = %s AND (r.status = 'published' OR r.author_id = %s)
+        ),
+        stock AS (
+            SELECT p.ingredient_id, SUM(p.remaining_quantity * u.base_multiplier) AS base_quantity
+            FROM PantryItems p
+            JOIN Units u ON u.unit_id = p.unit_id
+            JOIN Ingredients g ON g.ingredient_id = p.ingredient_id
+            JOIN Units d ON d.unit_id = g.default_unit_id
+            WHERE p.user_id = %s AND p.remaining_quantity > 0
+              AND (p.expiration_date IS NULL OR p.expiration_date >= %s)
+              AND u.measurement_type = d.measurement_type
+            GROUP BY p.ingredient_id
+        )
+        SELECT n.ingredient_id, g.name AS ingredient_name, d.unit_id, d.symbol AS unit_symbol,
+               d.base_multiplier, n.base_quantity AS required_base,
+               COALESCE(s.base_quantity, 0) AS available_base,
+               GREATEST(n.base_quantity - COALESCE(s.base_quantity, 0), 0) AS missing_base
+        FROM needed n
+        JOIN Ingredients g ON g.ingredient_id = n.ingredient_id
+        JOIN Units d ON d.unit_id = g.default_unit_id
+        LEFT JOIN stock s ON s.ingredient_id = n.ingredient_id
+        ORDER BY n.ingredient_id
+        """,
+        (servings, recipe_id, uuid_to_db(user_id), uuid_to_db(user_id), current_date),
+    )
+```
+
+**Example 4 — Atomic Account Registration (`smart_pantry/repositories/user_repository.py`):** Inserts both `Users` and `UserPreferences` inside `AccountService.register()`'s transaction and translates MySQL error `1062` into an application `ConflictError`.
+
+```python
+raw_id = uuid_to_db(user_id)
+with connection.cursor() as cursor:
+    cursor.execute(
+        "INSERT INTO Users (user_id, full_name, normalized_email, password_hash, role) VALUES (%s, %s, %s, %s, %s)",
+        (raw_id, full_name, normalized_email, password_hash, role),
+    )
+    cursor.execute(
+        "INSERT INTO UserPreferences (user_id) VALUES (%s)",
+        (raw_id,),
+    )
+```
+
+### 6.3 Database Connectivity Verification
+
+> *Demonstrate that your Flask application successfully connects to the relational database and executes raw SQL queries. Provide screenshots or application outputs showing that data is retrieved from or modified in the database through Flask. Examples of acceptable evidence include terminal output generated by the Flask application, JSON responses from Flask endpoints, or database records displayed on a web page.*
+>
+> *Briefly explain which query or database operation is being demonstrated and what the output shows. Screenshots of queries executed directly in the DBMS alone are not sufficient evidence of Flask integration.*
+
+
+
+---
+
+## 7. Flask Routes and Application Endpoints [20 Points]
+
+### 7.1 Implemented Routes and Endpoints
+
+All implemented routes support server-rendered Jinja HTML responses; catalog, pantry, and shopping routes additionally negotiate JSON payloads when `Accept: application/json` or JSON request bodies are sent.
+
+| Route | HTTP method | View function | FR ID(s) | DB operation | Status |
+| --- | --- | --- | --- | --- | --- |
+| `/` | GET | `home_page()` | — | None (public landing) | Implemented |
+| `/auth/register` | GET, POST | `auth.register()` | FR-01 | `INSERT` (`Users`, `UserPreferences`) | Implemented |
+| `/auth/login` | GET, POST | `auth.login()` | FR-02 | `SELECT` (`Users`) | Implemented |
+| `/auth/logout` | POST | `auth.logout()` | FR-02 | `UPDATE` (`Users.token_version`) | Implemented |
+| `/auth/account` | GET | `auth.account()` | FR-02, FR-03 | `SELECT` (`Users`, `UserPreferences`, `UserDietaryTags`, `DietaryTags`) | Implemented |
+| `/auth/profile` | POST | `auth.update_profile()` | FR-02 | `UPDATE` (`Users`) | Implemented |
+| `/auth/password` | POST | `auth.change_password()` | FR-02 | `UPDATE` (`Users`) | Implemented |
+| `/auth/preferences` | POST | `auth.update_preferences()` | FR-03 | `UPDATE`, `DELETE`, `INSERT` (`UserPreferences`, `UserDietaryTags`) | Implemented |
+| `/auth/preferences/reset` | POST | `auth.reset_preferences()` | FR-03 | `UPDATE`, `DELETE` (`UserPreferences`, `UserDietaryTags`) | Implemented |
+| `/auth/delete` | POST | `auth.delete_account()` | FR-19 | `DELETE` (5-step FK-safe account removal) | Implemented |
+| `/admin/users` | GET | `admin.users_index()` | FR-02 | `SELECT` (`Users`, paginated) | Implemented |
+| `/admin/users/<user_id>/status` | POST | `admin.update_user_status()` | FR-02 | `UPDATE` (`Users`) | Implemented |
+| `/ingredients` | GET | `ingredients.index()` | FR-04 | `SELECT` (`Ingredients`, `Units`) | Implemented |
+| `/ingredients/<int:ingredient_id>` | GET | `ingredients.detail()` | FR-04 | `SELECT` (`Ingredients`, `Units`, ref counts) | Implemented |
+| `/ingredients/new` | GET, POST | `ingredients.create()` | FR-04 | `SELECT`, `INSERT` (`Ingredients`) | Implemented |
+| `/ingredients/<int:ingredient_id>/edit` | GET, POST | `ingredients.edit()` | FR-04 | `SELECT`, `UPDATE` (`Ingredients`) | Implemented |
+| `/ingredients/<int:ingredient_id>/delete` | POST | `ingredients.delete()` | FR-04 | `DELETE` (`Ingredients`, ref-guarded) | Implemented |
+| `/ingredients/units` | GET | `ingredients.units_index()` | FR-04 | `SELECT` (`Units`) | Implemented |
+| `/ingredients/units/new` | GET, POST | `ingredients.create_unit()` | FR-04 | `INSERT` (`Units`) | Implemented |
+| `/ingredients/units/<int:unit_id>/edit` | GET, POST | `ingredients.edit_unit()` | FR-04 | `SELECT`, `UPDATE` (`Units`) | Implemented |
+| `/ingredients/units/<int:unit_id>/delete` | POST | `ingredients.delete_unit()` | FR-04 | `DELETE` (`Units`, ref-guarded) | Implemented |
+| `/pantry` | GET | `pantry.index()` | FR-05, FR-06 | `SELECT` (paginated lots, status counts, Q-01 totals) | Implemented |
+| `/pantry/summary` | GET | `pantry.summary()` | FR-06 | `SELECT` (status counts & Q-01 totals) | Implemented |
+| `/pantry/new` | GET, POST | `pantry.create()` | FR-05 | `SELECT`, `INSERT` (`PantryItems`) | Implemented |
+| `/pantry/<int:pantry_item_id>/edit` | GET, POST | `pantry.edit()` | FR-05 | `SELECT`, `UPDATE` (`PantryItems`) | Implemented |
+| `/pantry/<int:pantry_item_id>/delete` | POST | `pantry.delete()` | FR-05 | `SELECT`, `DELETE` (`PantryItems`) | Implemented |
+| `/recipes/` | GET | `recipes.index()` | FR-09, FR-10 | `SELECT` (Q-02 search, optional Q-03 match) | Implemented |
+| `/recipes/` | POST | `recipes.create()` | FR-07 | `INSERT` (`Recipes`) | Implemented |
+| `/recipes/mine` | GET | `recipes.mine()` | FR-07 | `SELECT` (`Recipes` by author) | Implemented |
+| `/recipes/new` | GET | `recipes.new()` | FR-07 | `SELECT` (form ingredient/unit/tag options) | Implemented |
+| `/recipes/<int:recipe_id>` | GET | `recipes.detail()` | FR-08, FR-09, FR-10 | `SELECT` (detail, scaling, Q-03 match, Q-04 shortages) | Implemented |
+| `/recipes/<int:recipe_id>/edit` | GET, POST | `recipes.edit()`, `recipes.update()` | FR-07 | `SELECT`, `UPDATE` (`Recipes`) | Implemented |
+| `/recipes/<int:recipe_id>/lines` | POST | `recipes.add_line()` | FR-08 | `SELECT`, `INSERT` (`RecipeIngredients`) | Implemented |
+| `/recipes/<int:recipe_id>/lines/<int:ingredient_id>/delete` | POST | `recipes.remove_line()` | FR-08 | `DELETE` (`RecipeIngredients`) | Implemented |
+| `/recipes/<int:recipe_id>/tags` | POST | `recipes.update_tags()` | FR-07, FR-09 | `DELETE`, `INSERT` (`RecipeDietaryTags`) | Implemented |
+| `/recipes/<int:recipe_id>/publish` | POST | `recipes.publish()` | FR-07 | `SELECT`, `UPDATE` (`Recipes`) | Implemented |
+| `/recipes/<int:recipe_id>/unpublish` | POST | `recipes.unpublish()` | FR-07 | `UPDATE` (`Recipes`) | Implemented |
+| `/recipes/<int:recipe_id>/delete` | POST | `recipes.delete()` | FR-07 | `DELETE` (`Recipes`) | Implemented |
+| `/recipes/<int:recipe_id>/moderate` | POST | `recipes.moderate()` | FR-20 | `UPDATE` (`Recipes`, admin only) | Implemented |
+| `/shopping-lists` | GET, POST | `shopping.index()`, `shopping.create()` | FR-11 | `SELECT`, `INSERT` (`ShoppingLists`) | Implemented |
+| `/shopping-lists/<int:list_id>` | GET | `shopping.show()` | FR-11, FR-12 | `SELECT` (`ShoppingLists`, `ShoppingListItems`) | Implemented |
+| `/shopping-lists/<int:list_id>/rename` | POST | `shopping.rename()` | FR-11 | `UPDATE` (`ShoppingLists`) | Implemented |
+| `/shopping-lists/<int:list_id>/status` | POST | `shopping.set_status()` | FR-11 | `UPDATE` (`ShoppingLists`) | Implemented |
+| `/shopping-lists/<int:list_id>/delete` | POST | `shopping.delete()` | FR-11 | `DELETE` (`ShoppingLists`) | Implemented |
+| `/shopping-lists/<int:list_id>/items` | POST | `shopping.add_item()` | FR-12 | `SELECT ... FOR UPDATE`, `INSERT`/`UPDATE` (`ShoppingListItems`) | Implemented |
+| `/shopping-lists/<int:list_id>/items/<int:ingredient_id>/edit` | POST | `shopping.edit_item()` | FR-12 | `UPDATE` (`ShoppingListItems`) | Implemented |
+| `/shopping-lists/<int:list_id>/items/<int:ingredient_id>/mark` | POST | `shopping.mark_item()` | FR-12 | `UPDATE` (`ShoppingListItems`) | Implemented |
+| `/shopping-lists/<int:list_id>/items/<int:ingredient_id>/delete` | POST | `shopping.remove_item()` | FR-12 | `DELETE` (`ShoppingListItems`) | Implemented |
+| `/shopping-lists/<int:list_id>/items/<int:ingredient_id>/confirm` | POST | `shopping.confirm()` | FR-14 | `SELECT ... FOR UPDATE`, `INSERT` (`PantryItems`), `UPDATE` (`ShoppingListItems`) | Implemented |
+| `/shopping-lists/recipe-shortages` | GET | `shopping.choose_recipe()` | FR-13 | `SELECT` (auth check; validates `recipe_id` and redirects) | Implemented |
+| `/shopping-lists/recipe-shortages/<int:recipe_id>` | GET | `shopping.shortages()` | FR-13 | `SELECT` (Q-04 recipe shortages) | Implemented |
+| `/recipes/<int:recipe_id>/shortages` | POST | `shortages.add_shortages()` | FR-13 | `SELECT ... FOR UPDATE`, `INSERT`/`UPDATE` (`ShoppingLists`, `ShoppingListItems`) | Implemented |
+| `/consumption/*`, `/reports` *(planned)* | GET, POST | *Pending* | FR-15–18 | `SELECT`, `INSERT`, `UPDATE`, `DELETE` (`ConsumptionEvents`, `ConsumptionItems`, `PantryItems`) | Not Implemented |
+| `/feed/*`, `/users/<id>/follow` *(planned)* | GET, POST | *Pending* | Extended ER | `SELECT`, `INSERT`, `UPDATE`, `DELETE` (`FeedPosts`, media, likes, comments, bookmarks, follows) | Not Implemented |
+
+### 7.2 Route Implementation Examples
+
+**1. Owner-Scoped Pantry Listing & Q-01 Summary (`smart_pantry/controllers/pantry.py`):** Validates authentication via `@login_required`, delegates filtering and aggregation to `PantryService.inventory_summary()` (which runs `PantryRepository.build_list_queries`, `get_status_counts`, and Q-01 `build_aggregation_query` from Section 6.2), and returns either JSON or rendered `pantry/index.html`.
+
+```python
+@pantry_bp.route("", methods=["GET"])
+@login_required
+def index():
+    user = current_user()
+    assert user is not None
+
+    service = _pantry_service()
+    catalog = _catalog_service()
+    summary = service.inventory_summary(
+        user.user_id,
+        ingredient_id=_parse_optional_int(request.args.get("ingredient_id")),
+        query=request.args.get("q"),
+        location=request.args.get("location"),
+        status=request.args.get("status"),
+        sort=request.args.get("sort", "expiry_asc"),
+        page=_parse_page(request.args.get("page")),
+    )
+
+    if wants_json_response():
+        return jsonify(summary.to_dict())
+
+    ingredients = catalog.list_ingredients_for_selection()
+    return render_template(
+        "pantry/index.html",
+        page_result=summary.page_result,
+        status_counts=summary.status_counts,
+        ingredient_totals=summary.ingredient_totals,
+        reference_date=summary.reference_date,
+        ingredients=ingredients,
+        statuses=LOT_STATUSES,
+        format_quantity=format_quantity,
+    )
+```
+
+**2. Recipe Search & Optional Pantry Matching (`smart_pantry/controllers/recipes.py`):** Handles both guests (`viewer_id = None`, published recipes only) and members (published recipes plus own drafts), invokes Q-02 (`RecipeService.search_recipes`) and optionally Q-03 (`RecipeService.match_pantry`), and renders paginated cards in `recipes/index.html`.
+
+```python
+@recipes_bp.route("/", methods=["GET"])
+def index():
+    """Render searchable, paginated recipes with optional pantry-match status."""
+    viewer = current_user()
+    viewer_id = viewer.user_id if viewer else None
+    page = _safe_page()
+    title = request.args.get("q", "").strip() or None
+    max_prep_time = _parse_int(request.args.get("prep_time"))
+    tag_ids = tuple(
+        int(raw) for raw in request.args.getlist("tag_ids") if raw.isdigit()
+    )
+    sort_order = request.args.get("sort", "title")
+    match_mode = request.args.get("match") == "1"
+    match_servings = _safe_servings(request.args.get("servings"), 2)
+
+    try:
+        recipes, total = RecipeService.search_recipes(
+            viewer_id,
+            title=title,
+            max_prep_time=max_prep_time,
+            tag_ids=tag_ids,
+            sort_order=sort_order,
+            limit=RECIPES_PER_PAGE,
+            offset=(page - 1) * RECIPES_PER_PAGE,
+        )
+    except ApplicationError as exc:
+        flash(exc.message, "danger")
+        recipes, total = [], 0
+
+    matches: dict[int, object] = {}
+    if match_mode and viewer is not None:
+        try:
+            found = RecipeService.match_pantry(
+                viewer.user_id, servings=match_servings, limit=100
+            )
+            matches = {item.recipe.recipe_id: item for item in found}
+        except ApplicationError as exc:
+            flash(exc.message, "danger")
+
+    _, _, available_tags = RecipeService.get_form_options()
+    total_pages = max(1, math.ceil(total / RECIPES_PER_PAGE))
+    return render_template(
+        "recipes/index.html",
+        recipes=recipes, total=total, page=page, total_pages=total_pages,
+        sort_orders=VALID_RECIPE_SORT_ORDERS, available_tags=available_tags,
+        match_mode=match_mode, matches=matches,  # plus search_values
+    )
+```
+
+**3. Transactional, Idempotent Purchase Confirmation (`smart_pantry/controllers/shopping.py` & `smart_pantry/services/shopping_service.py`):** Validates CSRF and ownership via `_run()`, locks the list and item row (`SELECT ... FOR UPDATE`), returns the existing `pantry_item_id` on retry (`HTTP 200`), or inserts the new pantry lot and updates `ShoppingListItems.purchased_pantry_item_id` atomically (`HTTP 201`).
+
+```python
+@shopping_bp.post("/<int:list_id>/items/<int:ingredient_id>/confirm")
+@login_required
+def confirm(list_id, ingredient_id):
+    def action():
+        data = _data()
+        result = ShoppingService.confirm_purchase(
+            _uid(), list_id, ingredient_id,
+            storage_location=data.get("storage_location"),
+            expiration_date=data.get("expiration_date"),
+        )
+        payload = {
+            "pantry_item_id": result.pantry_item_id,
+            "created": result.created,
+            "message": (
+                "Added to your pantry."
+                if result.created
+                else "Already in your pantry. Nothing was added twice."
+            ),
+        }
+        return _show_url(list_id), payload, 201 if result.created else 200
+
+    return _run(action, back=_show_url(list_id), message="Added to your pantry.")
+```
+
+### 7.3 Application Flow and Functionality
+
+> *Demonstrate the current application flow from user request to Flask route, database operation and application response. Include labeled screenshots or outputs showing working functionality and database effects where applicable.*
+>
+> *Example: `GET /playlists` → `list_playlists()` → `SELECT` query → database results → application response.*
+
+
+
+---
+
+## 8. Progress Report and Evidence [5 Points]
+
+*This criterion will be evaluated based on the overall completeness, clarity, organization, and readability of the report, as well as the relevance and adequacy of the SQL queries, code snippets, and screenshots provided throughout the document. The supporting evidence should clearly demonstrate the implementation progress and application functionality.*
+
+*No additional content is required in this section, as this criterion is assessed across the entire report.*
+
+***Please retain this section and its explanatory text in the submitted report without modification.***
+
+---
+
+## 9. Individual Contributions and Development Progress [5 Points]
+
+### 9.1 Individual Contribution Summary
+
+| Member | Assigned tables / FR IDs | Completed work in M3 | Remaining work |
+| --- | --- | --- | --- |
+| Can Sei Keçeci | `Users`, `UserPreferences`, `UserDietaryTags`, `UserFollows` *(new)*, `FeedPostBookmarks` *(new)* / FR-01–03, FR-19, NFR-01–02 | Implemented authentication & security layer (`core/security.py`, Argon2id hashing, signed `HttpOnly` JWT cookies, CSRF protection, RBAC, centralized error handlers), `UserRepository` & `PreferenceRepository`, `AccountService`, auth & admin controllers/templates (`/auth/*`, `/admin/users`), package refactoring into `smart_pantry`, extended ER design (`docs/er_diagram.md`), and account/security tests. | Implement schema migration and routes for `Users` profile extensions (`username`, `avatar_url`, `bio`), `UserPreferences` unit defaults, `UserFollows`, and `FeedPostBookmarks`. |
+| Hamza Çevikbaş | `Units`, `Ingredients`, `PantryItems`, `Allergens` *(new)*, `IngredientAllergens` *(new)* / FR-04–06, NFR-03–04 | Built curated reference catalog (`seed_data.py`), deterministic 14-table functional and 100k/50k benchmark dataset generators (`seed_generator.py`), catalog & pantry repositories/services/controllers/templates (`/ingredients/*`, `/pantry/*`), Q-01 compatible-unit stock aggregation & expiry counts, cross-module security negative suite (`test_security_negative_suite.py`, NFR-03), and p95/EXPLAIN benchmark tooling for NFR-04/NFR-05 (`benchmark.py`). | Implement migrations, repositories, and UI filters for `Allergens`, `IngredientAllergens`, enriched `Ingredients` metadata (variants/nutrition/barcodes), and `PantryItems` lineage/cost attributes. |
+| Ahmet Abalı | `Recipes`, `RecipeIngredients`, `RecipeDietaryTags`, `SavedRecipes` *(new)*, `FeedPosts` *(new)* / FR-07–10, FR-20 *(implemented in recipes)*, NFR-05–07 | Implemented complete recipe module (`models/recipe.py`, `repositories/recipe_repository.py`, `services/recipe_service.py`, `controllers/recipes.py`, `templates/recipes/*`) covering draft/publish lifecycle, unit-dimension-validated ingredient lines, dietary tags, Q-02 search, Q-03 pantry-match & expiry ranking, Q-04 shortage preview, admin moderation (`FR-20`), and recipe unit/controller tests. | Harden published-recipe last-line removal with row locking, align Q-03 window ranking from FIFO to FEFO, and implement migrations and routes for recipe remix lineage/slugs/cook time, `SavedRecipes`, and `FeedPosts` (including live pantry-match cards and verified-cook links). |
+| Ömer Türk | `ShoppingLists`, `ShoppingListItems`, `FeedPostImages` *(new)*, `FeedPostLikes` *(new)*, `FeedPostComments` *(new)* / FR-11–14, NFR-07, NFR-08 | Implemented shopping list, item merging, Q-04 recipe-shortage handoff, and transactional idempotent purchase confirmation (`models/shopping.py`, `repositories/shopping_repository.py`, `services/shopping_service.py`, `controllers/shopping.py`, `templates/shopping/*`, `static/js/shopping.js`), MySQL backup/restore CLI (`scripts/backup_restore.py`), and `test_shopping.py` integration/concurrency suite. | Add deferred audit timestamps & `source_recipe_id` to shopping tables, and implement migrations, Pillow image validation/storage pipeline, and routes for `FeedPostImages`, `FeedPostLikes`, and `FeedPostComments`. |
+| Selim Efe Aytemur | `DietaryTags`, `ConsumptionEvents`, `ConsumptionItems`, `IngredientDietaryTags` *(new)* / FR-15–18, NFR-09–10 | Created initial Flask site shell, responsive Bulma layout and CSS/JS (`templates/layout.html`, `home.html`, `static/css/site.css`, `navbar.js`), MySQL 8 database foundation (`migrations/001`–`002`, `core/database.py`, `core/migration_runner.py`, `core/identifiers.py` UUIDv7, `manage.py` DB commands), `docs/Database_Implementation.md`, and schema tests (`test_database_foundation.py`, `test_mysql_schema.py`). | Implement `ConsumptionEvents` (`corrected_at`, `corrected_by`) & `IngredientDietaryTags` migrations, FEFO lot-deduction consumption workflows (`FR-15`–`17`, Q-05), monthly consumption & most-cooked recipe reports (`FR-18`, Q-06), and NFR-09 rollback/concurrency tests. |
+
+### 9.2 Development Evidence
+
+| Member | GitHub username | Description of contribution |
+| --- | --- | --- |
+| Can Sei Keçeci | `kececi24` | Implemented JWT/Argon2id/CSRF security and error handling, `UserRepository`, `PreferenceRepository`, `AccountService`, auth/admin blueprints and templates, `smart_pantry` package refactor, repository PR/issue templates, and extended ER diagram (`docs/er_diagram.md`). |
+| Hamza Çevikbaş | `itu-itis24-cevikbash23` | Implemented deterministic functional and benchmark seed generators (`seed_data.py`, `seed_generator.py`), catalog & owner-scoped pantry CRUD, Q-01 usable stock aggregation and status counts, cross-module security negative suite, and p95/EXPLAIN benchmark tooling. |
+| Ahmet Abalı | `Yucatta` | Implemented recipe models, raw-SQL repository (Q-02 search, Q-03 pantry matching, Q-04 shortages), service, Flask routes, Jinja templates, moderation workflow, and test suites (`test_recipes.py`, `test_recipe_controllers.py`). |
+| Ömer Türk | `OmerTurk1` | Implemented shopping list CRUD, mixed-unit item merging, recipe shortage handoff, locked idempotent purchase confirmation into `PantryItems`, client-side unit filtering (`shopping.js`), `scripts/backup_restore.py`, and `test_shopping.py`. |
+| Selim Efe Aytemur | `efeaytemur` | Implemented initial Flask app, responsive Bulma layout/CSS/JS, MySQL 8 numbered SQL migrations (`001`–`002`), migration runner, `core/database.py` connection/transaction helpers, RFC 9562 UUIDv7 `BINARY(16)` support, and live MySQL schema tests. |
+
+---
+
+## 10. Pre-Submission Checklist
+
+- [ ] All required tables and columns are implemented. *(14 M2 baseline tables implemented in `001_initial_schema.up.sql`; 10 post-M2 extended ER tables & deferred audit columns scheduled for migration `003+`.)*
+- [ ] Keys, relationships and integrity constraints are implemented and supported by evidence. *(Implemented and documented; pending live DBMS verification outputs in Section 3.3.)*
+- [ ] The database contains sufficient, realistic and consistent data. *(Fixed-seed generator verified offline with 0 issues; pending live sample outputs/screenshots in Section 4.3.)*
+- [x] The Flask application is organized and configured.
+- [ ] Flask successfully connects to the relational database and executes raw SQL (no ORM or SQLite). *(Implemented and documented; pending live Flask connectivity outputs/screenshots in Section 6.3.)*
+- [ ] The main routes and endpoints support the basic application flow. *(Auth, Admin, Catalog, Pantry, Recipes, Shopping routes implemented; pending Consumption/Reports routes and flow screenshots in Section 7.3.)*
+- [ ] Relevant SQL queries, code snippets and screenshots are included. *(SQL and code snippets included; pending screenshots/outputs in Sections 2.3, 3.3, 4.3, 6.3, and 7.3.)*
+- [x] Significant changes from M2 are explained.
+- [x] Individual contributions are documented with development evidence.
+- [x] Current implementation status and remaining work are clearly stated.
+- [ ] All guidance text and example rows have been removed. *(Removed for all completed sections; retained only on blank proof/screenshot sections 2.3, 3.3, 4.3, 6.3, and 7.3 until filled.)*

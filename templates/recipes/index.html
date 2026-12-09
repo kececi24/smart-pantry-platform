@@ -1,0 +1,130 @@
+{% extends "layout.html" %}
+{% block title %}Recipes{% endblock %}
+
+{% block content %}
+<section class="hero is-small is-light">
+  <div class="hero-body">
+    <div class="container is-max-desktop">
+      <h1 class="title is-3">Recipe catalog</h1>
+      <p class="subtitle is-6">Search the catalog or check what you can cook from your pantry.</p>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container is-max-desktop">
+    <form class="box" method="get" action="{{ url_for('recipes.index') }}">
+      <div class="columns is-variable is-4 mb-2">
+        <div class="column">
+          <label class="label" for="recipe-search-title">Title contains</label>
+          <input class="input" id="recipe-search-title" name="q" value="{{ search_values.q }}">
+        </div>
+        <div class="column is-narrow">
+          <label class="label" for="recipe-search-prep">Max prep (min)</label>
+          <input class="input" id="recipe-search-prep" name="prep_time" type="number" min="1" value="{{ search_values.prep_time }}">
+        </div>
+        <div class="column">
+          <label class="label" for="recipe-search-sort">Sort by</label>
+          <div class="select is-fullwidth">
+            <select id="recipe-search-sort" name="sort">
+              {% for option in sort_orders %}
+                <option value="{{ option }}" {% if option == search_values.sort %}selected{% endif %}>{{ option|replace('_', ' ')|capitalize }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <fieldset class="mb-3">
+        <legend class="label is-small">Dietary tags (all selected tags must match)</legend>
+        <div class="field is-grouped is-grouped-multiline">
+          {% for tag in available_tags %}
+            <label class="checkbox">
+              <input type="checkbox" name="tag_ids" value="{{ tag.tag_id }}" {% if tag.tag_id in search_values.tag_ids %}checked{% endif %}>
+              {{ tag.name }}
+            </label>
+          {% endfor %}
+        </div>
+      </fieldset>
+
+      <div class="field mb-3">
+        <label class="checkbox">
+          <input type="checkbox" name="match" value="1" {% if match_mode %}checked{% endif %}>
+          Show pantry match (members only)
+        </label>
+      </div>
+      {% if match_mode %}
+        <div class="field mb-3">
+          <label class="label" for="recipe-match-servings">Servings to match</label>
+          <input class="input" id="recipe-match-servings" name="servings" type="number" min="1" value="{{ search_values.servings }}">
+        </div>
+      {% endif %}
+
+      <button class="button button-primary" type="submit">Search recipes</button>
+      <a class="button is-ghost" href="{{ url_for('recipes.index') }}">Clear</a>
+    </form>
+
+    {% if current_user() %}
+      <p class="mb-4">
+        <a class="button is-light" href="{{ url_for('recipes.mine') }}">My recipes</a>
+        <a class="button button-primary" href="{{ url_for('recipes.new') }}">Create a recipe</a>
+      </p>
+    {% endif %}
+
+    <p class="is-size-7 has-text-grey mb-3">{{ total }} recipe{{ '' if total == 1 else 's' }} found</p>
+
+    {% if recipes %}
+      <div class="columns is-multiline">
+        {% for recipe in recipes %}
+          <div class="column is-one-third-desktop is-half-tablet is-full-mobile">
+            <article class="box recipe-card">
+              <h2 class="title is-5">
+                <a href="{{ url_for('recipes.detail', recipe_id=recipe.recipe_id) }}">{{ recipe.title }}</a>
+              </h2>
+              <p class="subtitle is-7">
+                {% if recipe.is_published %}<span class="tag is-success">Published</span>{% else %}<span class="tag is-warning">Draft</span>{% endif %}
+                {% if recipe.prep_time_in_minutes %}<span class="tag is-info">{{ recipe.prep_time_in_minutes }} min</span>{% endif %}
+                <span class="tag">{{ recipe.base_servings }} servings</span>
+              </p>
+              {% if recipe.status == 'draft' and recipe.moderation_reason %}
+                <p class="help is-danger">Moderation: {{ recipe.moderation_reason }}</p>
+              {% endif %}
+              {% set match = matches.get(recipe.recipe_id) %}
+              {% if match and match_mode %}
+                <p>
+                  {% if match.full_match %}
+                    <span class="tag is-success">Ready to cook</span>
+                  {% else %}
+                    <span class="tag is-warning">{{ match.shortage_line_count }} missing ingredient{{ '' if match.shortage_line_count == 1 else 's' }}</span>
+                  {% endif %}
+                  {% if match.expiring_line_count %}<span class="tag is-danger">Uses soon-expiring stock</span>{% endif %}
+                </p>
+              {% endif %}
+              {% if current_user() and current_user().user_id == recipe.author_id %}
+                <a class="is-size-7" href="{{ url_for('recipes.edit', recipe_id=recipe.recipe_id) }}">Edit</a>
+              {% endif %}
+            </article>
+          </div>
+        {% endfor %}
+      </div>
+
+      {% if total_pages > 1 %}
+        <nav class="pagination is-centered" aria-label="Recipe pages">
+          {% set base = url_for('recipes.index', q=search_values.q, prep_time=search_values.prep_time, sort=search_values.sort, tag_ids=search_values.tag_ids, match='1' if match_mode else None, servings=search_values.servings if match_mode else None) %}
+          {% if page > 1 %}
+            <a class="pagination-previous" href="{{ base }}&page={{ page - 1 }}">Previous</a>
+          {% endif %}
+          {% if page < total_pages %}
+            <a class="pagination-next" href="{{ base }}&page={{ page + 1 }}">Next</a>
+          {% endif %}
+          <ul class="pagination-list">
+            <li class="is-size-7">Page {{ page }} of {{ total_pages }}</li>
+          </ul>
+        </nav>
+      {% endif %}
+    {% else %}
+      <p class="box">No recipes match these filters.</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}
