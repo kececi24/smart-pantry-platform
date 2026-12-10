@@ -111,7 +111,8 @@ class ConsumptionValidationTests(unittest.TestCase):
         sql, params = cursor.execute.call_args.args
         self.assertIn("SUM(available_base) OVER", sql)
         self.assertIn("PARTITION BY ingredient_id", sql)
-        self.assertIn("ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING", sql)
+        self.assertIn("ROWS UNBOUNDED PRECEDING", sql)
+        self.assertNotIn("1 PRECEDING", sql)
         self.assertNotIn(str(user_id), sql)
         self.assertIn(uuid_to_db(user_id), params)
         self.assertEqual(allocations[0].pantry_item_id, 10)

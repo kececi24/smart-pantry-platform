@@ -45,11 +45,13 @@ _SORT_SQL = {
 _FIFO_STOCK_SQL = """
     SELECT pi.ingredient_id, u.measurement_type,
            pi.remaining_quantity * u.base_multiplier AS lot_base,
+           -- Running total minus this lot; see consumption_repository.fifo_allocations
+           -- for the MySQL 8.0 single-row window frame bug this avoids.
            SUM(pi.remaining_quantity * u.base_multiplier) OVER (
                PARTITION BY pi.ingredient_id, u.measurement_type
                ORDER BY pi.created_at, pi.pantry_item_id
-               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-           ) AS prior_base,
+               ROWS UNBOUNDED PRECEDING
+           ) - pi.remaining_quantity * u.base_multiplier AS prior_base,
            (pi.expiration_date IS NOT NULL AND pi.expiration_date <= %s) AS expires_soon
     FROM PantryItems pi
     JOIN Units u ON u.unit_id = pi.unit_id

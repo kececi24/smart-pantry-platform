@@ -313,17 +313,22 @@ class ConsumptionRepository:
                       AND (p.expiration_date IS NULL OR p.expiration_date >= %s)
                       AND p.remaining_quantity
                               + COALESCE(old_ci.quantity_deducted, 0) > 0
+                    -- A locking read sees the balances committed by a transaction we
+                    -- waited for in lock_candidate_lots; a plain read would use this
+                    -- transaction's older snapshot and over-allocate. The rows are
+                    -- already locked FOR UPDATE by us, so this adds no contention.
+                    FOR SHARE OF p
                 ),
                 ranked_lots AS (
                     SELECT eligible_lots.*,
-                           COALESCE(
-                               SUM(available_base) OVER (
-                                   PARTITION BY ingredient_id
-                                   ORDER BY created_at, pantry_item_id
-                                   ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-                               ),
-                               0
-                           ) AS prior_base
+                           -- Running total minus this lot. MySQL 8.0.44 returns the
+                           -- current row for a frame ending one row earlier when the
+                           -- partition has a single row, instead of NULL.
+                           SUM(available_base) OVER (
+                               PARTITION BY ingredient_id
+                               ORDER BY created_at, pantry_item_id
+                               ROWS UNBOUNDED PRECEDING
+                           ) - available_base AS prior_base
                     FROM eligible_lots
                 ),
                 allocated_lots AS (
