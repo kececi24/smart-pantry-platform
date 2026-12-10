@@ -1,0 +1,35 @@
+{% from "_form_macros.html" import csrf_field %}
+{# One feed post summary. Expects `post`. #}
+<article class="box" id="post-{{ post.post_id }}">
+  <p class="is-size-7 has-text-grey">
+    <strong>{{ post.author_name }}</strong> · {{ post.created_at.strftime('%Y-%m-%d %H:%M') }}
+    {% if post.visibility == 'private' %}<span class="tag is-light">Only me</span>{% endif %}
+    {% if post.status == 'hidden' %}<span class="tag is-danger is-light">Hidden by moderator</span>{% endif %}
+    {% if post.is_verified_cook %}<span class="tag is-success is-light">Verified cook</span>{% endif %}
+  </p>
+  {% if post.cover_storage_key %}
+    <a href="{{ url_for('feed.show', post_id=post.post_id) }}">
+      <img class="mt-2" src="{{ url_for('feed.media', storage_key=post.cover_storage_key) }}" alt="Photo for this post" loading="lazy" style="max-height: 320px; object-fit: cover; width: 100%;">
+    </a>
+  {% endif %}
+  {% if post.recipe_title %}
+    <p class="mt-2">Cooked <a href="{{ url_for('recipes.detail', recipe_id=post.recipe_id) }}">{{ post.recipe_title }}</a>
+      {% if post.rating %}· {{ '★' * post.rating }}{{ '☆' * (5 - post.rating) }}{% endif %}
+      {% if post.actual_prep_minutes %}· {{ post.actual_prep_minutes }} min{% endif %}
+    </p>
+  {% endif %}
+  {% if post.caption %}<p class="mt-2" style="white-space: pre-line;">{{ post.caption }}</p>{% endif %}
+  <div class="level is-mobile mt-3">
+    <div class="level-left">
+      <form class="level-item" method="post" action="{{ url_for('feed.like', post_id=post.post_id) }}">
+        {{ csrf_field() }}
+        <input type="hidden" name="liked" value="{{ 0 if post.liked_by_viewer else 1 }}">
+        <input type="hidden" name="next" value="{{ request.full_path if request.endpoint == 'feed.index' else url_for('feed.show', post_id=post.post_id) }}">
+        <button class="button is-small {{ 'is-danger is-light' if post.liked_by_viewer }}" type="submit">
+          {{ '♥ Liked' if post.liked_by_viewer else '♡ Like' }} ({{ post.like_count }})
+        </button>
+      </form>
+      <a class="level-item button is-small" href="{{ url_for('feed.show', post_id=post.post_id, _anchor='comments') }}">Comments ({{ post.comment_count }})</a>
+    </div>
+  </div>
+</article>

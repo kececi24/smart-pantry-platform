@@ -30,6 +30,10 @@ def _data():
     return body
 
 
+def _iso(value):
+    return None if value is None else value.isoformat()
+
+
 def _list_json(shopping_list):
     return {
         "list_id": shopping_list.list_id,
@@ -38,6 +42,8 @@ def _list_json(shopping_list):
         "item_count": shopping_list.item_count,
         "purchased_count": shopping_list.purchased_count,
         "confirmed_count": shopping_list.confirmed_count,
+        "created_at": _iso(shopping_list.created_at),
+        "updated_at": _iso(shopping_list.updated_at),
     }
 
 
@@ -50,6 +56,10 @@ def _item_json(item):
         "unit": item.unit_symbol,
         "state": item.state,
         "purchased_pantry_item_id": item.purchased_pantry_item_id,
+        "source_recipe_id": item.source_recipe_id,
+        "source_recipe": item.source_recipe_title,
+        "created_at": _iso(item.created_at),
+        "updated_at": _iso(item.updated_at),
     }
 
 

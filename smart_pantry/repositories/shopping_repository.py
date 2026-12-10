@@ -29,6 +29,7 @@ def _list_from_row(row) -> ShoppingList:
         title=str(row["title"]),
         status=str(row["status"]),
         created_at=row["created_at"],
+        updated_at=row.get("updated_at"),
         item_count=int(row.get("item_count") or 0),
         purchased_count=int(row.get("purchased_count") or 0),
         confirmed_count=int(row.get("confirmed_count") or 0),
@@ -37,6 +38,7 @@ def _list_from_row(row) -> ShoppingList:
 
 def _item_from_row(row) -> ShoppingListItem:
     lot_id = row["purchased_pantry_item_id"]
+    source_id = row.get("source_recipe_id")
     return ShoppingListItem(
         list_id=int(row["list_id"]),
         ingredient_id=int(row["ingredient_id"]),
@@ -47,7 +49,27 @@ def _item_from_row(row) -> ShoppingListItem:
         quantity=row["quantity"],
         is_purchased=bool(row["is_purchased"]),
         purchased_pantry_item_id=None if lot_id is None else int(lot_id),
+        source_recipe_id=None if source_id is None else int(source_id),
+        source_recipe_title=row.get("source_recipe_title"),
+        created_at=row.get("created_at"),
+        updated_at=row.get("updated_at"),
     )
+
+
+# The source recipe title is shown only while the member may still see the recipe.
+_ITEM_SELECT = """
+    SELECT i.list_id, i.ingredient_id, g.name AS ingredient_name,
+           i.unit_id, u.symbol AS unit_symbol, u.base_multiplier,
+           i.quantity, i.is_purchased, i.purchased_pantry_item_id,
+           i.source_recipe_id, sr.title AS source_recipe_title,
+           i.created_at, i.updated_at
+    FROM ShoppingListItems i
+    JOIN ShoppingLists l ON l.list_id = i.list_id
+    JOIN Ingredients g ON g.ingredient_id = i.ingredient_id
+    JOIN Units u ON u.unit_id = i.unit_id
+    LEFT JOIN Recipes sr ON sr.recipe_id = i.source_recipe_id
+         AND (sr.status = 'published' OR sr.author_id = l.user_id)
+"""
 
 
 class ShoppingRepository:
@@ -58,14 +80,14 @@ class ShoppingRepository:
         with connection.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT l.list_id, l.title, l.status, l.created_at,
+                SELECT l.list_id, l.title, l.status, l.created_at, l.updated_at,
                        COUNT(i.ingredient_id) AS item_count,
                        SUM(i.is_purchased) AS purchased_count,
                        COUNT(i.purchased_pantry_item_id) AS confirmed_count
                 FROM ShoppingLists l
                 LEFT JOIN ShoppingListItems i ON i.list_id = l.list_id
                 WHERE l.user_id = %s AND l.status = %s
-                GROUP BY l.list_id, l.title, l.status, l.created_at
+                GROUP BY l.list_id, l.title, l.status, l.created_at, l.updated_at
                 ORDER BY l.created_at DESC, l.list_id DESC
                 """,
                 (uuid_to_db(user_id), status),
@@ -77,7 +99,7 @@ class ShoppingRepository:
         connection, user_id: uuid.UUID, list_id: int, *, lock: bool = False
     ) -> ShoppingList | None:
         sql = """
-            SELECT list_id, title, status, created_at
+            SELECT list_id, title, status, created_at, updated_at
             FROM ShoppingLists
             WHERE list_id = %s AND user_id = %s
         """
@@ -125,14 +147,7 @@ class ShoppingRepository:
     def items_for_list(
         connection, user_id: uuid.UUID, list_id: int, *, lock: bool = False
     ) -> list[ShoppingListItem]:
-        sql = """
-            SELECT i.list_id, i.ingredient_id, g.name AS ingredient_name,
-                   i.unit_id, u.symbol AS unit_symbol, u.base_multiplier,
-                   i.quantity, i.is_purchased, i.purchased_pantry_item_id
-            FROM ShoppingListItems i
-            JOIN ShoppingLists l ON l.list_id = i.list_id
-            JOIN Ingredients g ON g.ingredient_id = i.ingredient_id
-            JOIN Units u ON u.unit_id = i.unit_id
+        sql = _ITEM_SELECT + """
             WHERE i.list_id = %s AND l.user_id = %s
             ORDER BY i.ingredient_id
         """
@@ -148,14 +163,8 @@ class ShoppingRepository:
     ) -> ShoppingListItem | None:
         with connection.cursor() as cursor:
             cursor.execute(
-                """
-                SELECT i.list_id, i.ingredient_id, g.name AS ingredient_name,
-                       i.unit_id, u.symbol AS unit_symbol, u.base_multiplier,
-                       i.quantity, i.is_purchased, i.purchased_pantry_item_id
-                FROM ShoppingListItems i
-                JOIN ShoppingLists l ON l.list_id = i.list_id
-                JOIN Ingredients g ON g.ingredient_id = i.ingredient_id
-                JOIN Units u ON u.unit_id = i.unit_id
+                _ITEM_SELECT
+                + """
                 WHERE i.list_id = %s AND i.ingredient_id = %s AND l.user_id = %s
                 FOR UPDATE OF i
                 """,
@@ -166,17 +175,22 @@ class ShoppingRepository:
 
     @staticmethod
     def insert_item(
-        connection, list_id: int, ingredient_id: int, unit_id: int, quantity: Decimal
+        connection,
+        list_id: int,
+        ingredient_id: int,
+        unit_id: int,
+        quantity: Decimal,
+        source_recipe_id: int | None = None,
     ) -> None:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
                     INSERT INTO ShoppingListItems
-                        (list_id, ingredient_id, unit_id, quantity)
-                    VALUES (%s, %s, %s, %s)
+                        (list_id, ingredient_id, unit_id, quantity, source_recipe_id)
+                    VALUES (%s, %s, %s, %s, %s)
                     """,
-                    (list_id, ingredient_id, unit_id, quantity),
+                    (list_id, ingredient_id, unit_id, quantity, source_recipe_id),
                 )
         except Exception as exc:
             if getattr(exc, "args", None) and exc.args[0] == _DUPLICATE_KEY:
@@ -194,16 +208,26 @@ class ShoppingRepository:
         *,
         unit_id: int,
         quantity: Decimal,
+        source_recipe_id: int | None = None,
     ) -> None:
+        """Change unit and quantity; a recipe source is recorded only if none is set."""
         with connection.cursor() as cursor:
             cursor.execute(
                 """
                 UPDATE ShoppingListItems i
                 JOIN ShoppingLists l ON l.list_id = i.list_id
-                SET i.unit_id = %s, i.quantity = %s
+                SET i.unit_id = %s, i.quantity = %s,
+                    i.source_recipe_id = COALESCE(i.source_recipe_id, %s)
                 WHERE i.list_id = %s AND i.ingredient_id = %s AND l.user_id = %s
                 """,
-                (unit_id, quantity, list_id, ingredient_id, uuid_to_db(user_id)),
+                (
+                    unit_id,
+                    quantity,
+                    source_recipe_id,
+                    list_id,
+                    ingredient_id,
+                    uuid_to_db(user_id),
+                ),
             )
 
     @staticmethod

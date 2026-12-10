@@ -497,6 +497,15 @@ def generate_functional_dataset(
     shopping_list_items: list[dict] = []
     claimed_confirmed_lots: set[int] = set()
 
+    # Migration 003 lineage: every third list is a recipe-shortage list. Its lines
+    # point at the lowest-numbered published recipe that uses the ingredient. No
+    # rng call is made here, so the rest of the fixed-seed dataset is unchanged.
+    published_recipe_by_ingredient: dict[int, int] = {}
+    published_ids = {r["recipe_id"] for r in recipes if r["status"] == "published"}
+    for line in sorted(recipe_ingredients, key=lambda row: row["recipe_id"]):
+        if line["recipe_id"] in published_ids:
+            published_recipe_by_ingredient.setdefault(line["ingredient_id"], line["recipe_id"])
+
     # Exact item counts summing to 1,200 across 180 lists: 120 lists * 7 + 60 lists * 6 = 1,200
     list_item_counts = [7] * 120 + [6] * 60
     rng.shuffle(list_item_counts)
@@ -516,6 +525,7 @@ def generate_functional_dataset(
                 "title": f"{SHOPPING_LIST_TITLES[list_id % len(SHOPPING_LIST_TITLES)]} #{list_id}",
                 "status": status,
                 "created_at": created_at,
+                "updated_at": created_at,
             }
         )
 
@@ -564,6 +574,11 @@ def generate_functional_dataset(
                     "quantity": qty,
                     "is_purchased": is_purchased,
                     "purchased_pantry_item_id": confirmed_lot_id,
+                    "source_recipe_id": (
+                        published_recipe_by_ingredient.get(iid) if list_id % 3 == 0 else None
+                    ),
+                    "created_at": created_at,
+                    "updated_at": created_at,
                 }
             )
 
@@ -930,6 +945,9 @@ def validate_dataset_integrity(dataset: FunctionalSeedDataset) -> list[str]:
             lot = pantry_map.get(lot_id)
             if lot is None or lot["user_id"] != slist["user_id"] or lot["ingredient_id"] != item["ingredient_id"]:
                 errors.append(f"ShoppingListItem {key} linked lot owner/ingredient mismatch")
+        source_id = item.get("source_recipe_id")
+        if source_id is not None and source_id not in recipe_map:
+            errors.append(f"ShoppingListItem {key} references missing source recipe {source_id}")
 
     # ConsumptionEvents & ConsumptionItems checks
     deductions_by_lot: dict[int, Decimal] = defaultdict(lambda: Decimal("0"))
@@ -1184,8 +1202,10 @@ def load_functional_dataset(
             )
             cursor.executemany(
                 """
-                INSERT INTO ShoppingLists (list_id, user_id, title, status, created_at)
-                VALUES (%s, %s, %s, %s, %s)
+                INSERT INTO ShoppingLists (
+                    list_id, user_id, title, status, created_at, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s)
                 """,
                 [
                     (
@@ -1194,6 +1214,7 @@ def load_functional_dataset(
                         s["title"],
                         s["status"],
                         s["created_at"],
+                        s["updated_at"],
                     )
                     for s in dataset.shopping_lists
                 ],
@@ -1202,9 +1223,10 @@ def load_functional_dataset(
                 """
                 INSERT INTO ShoppingListItems (
                     list_id, ingredient_id, unit_id, quantity,
-                    is_purchased, purchased_pantry_item_id
+                    is_purchased, purchased_pantry_item_id,
+                    source_recipe_id, created_at, updated_at
                 )
-                VALUES (%s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 [
                     (
@@ -1214,6 +1236,9 @@ def load_functional_dataset(
                         item["quantity"],
                         item["is_purchased"],
                         item["purchased_pantry_item_id"],
+                        item["source_recipe_id"],
+                        item["created_at"],
+                        item["updated_at"],
                     )
                     for item in dataset.shopping_list_items
                 ],

@@ -75,19 +75,37 @@ def _parse_quantity(value):
 
 
 def _add_or_merge(
-    conn, user_id, list_id, item, ingredient_id, unit_id, quantity, base_multiplier
+    conn,
+    user_id,
+    list_id,
+    item,
+    ingredient_id,
+    unit_id,
+    quantity,
+    base_multiplier,
+    source_recipe_id=None,
 ) -> None:
-    """Insert a row, or add to the unpurchased row and keep that row's unit."""
+    """Insert a row, or add to the unpurchased row and keep that row's unit.
+
+    source_recipe_id records the recipe whose shortage produced the line. A merged
+    line keeps the source it already had; a manual line gains the recipe's id.
+    """
     if item is None:
         if quantity > MAX_QUANTITY:
             raise ValidationError("The quantity is too large.")
-        Repo.insert_item(conn, list_id, ingredient_id, unit_id, quantity)
+        Repo.insert_item(conn, list_id, ingredient_id, unit_id, quantity, source_recipe_id)
         return
     total = item.quantity + convert_up(quantity, base_multiplier, item.base_multiplier)
     if total > MAX_QUANTITY:
         raise ValidationError("The combined quantity is too large.")
     Repo.update_item(
-        conn, user_id, list_id, ingredient_id, unit_id=item.unit_id, quantity=total
+        conn,
+        user_id,
+        list_id,
+        ingredient_id,
+        unit_id=item.unit_id,
+        quantity=total,
+        source_recipe_id=source_recipe_id,
     )
 
 
@@ -265,6 +283,7 @@ class ShoppingService:
                     need.unit_id,
                     need.missing,
                     need.base_multiplier,
+                    source_recipe_id=recipe_id,
                 )
             return list_id, missing
 

@@ -1,0 +1,4 @@
+-- Revert 005.
+DROP TABLE IF EXISTS FeedPostComments;
+DROP TABLE IF EXISTS FeedPostLikes;
+DROP TABLE IF EXISTS FeedPostImages;

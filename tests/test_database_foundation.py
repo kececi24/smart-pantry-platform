@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class MigrationContractTests(unittest.TestCase):
     def test_both_numbered_migrations_have_up_and_down_scripts(self):
         migrations = discover_migrations(ROOT / "migrations")
-        self.assertEqual([migration.version for migration in migrations], [1, 2])
+        self.assertEqual([migration.version for migration in migrations], [1, 2, 3, 4, 5])
         self.assertTrue(all(migration.up_path.exists() for migration in migrations))
         self.assertTrue(all(migration.down_path.exists() for migration in migrations))
 

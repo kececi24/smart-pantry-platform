@@ -42,6 +42,11 @@ class Config:
     CSRF_COOKIE_NAME = os.getenv("CSRF_COOKIE_NAME", "pantry_csrf_token")
     CSRF_MAX_AGE_SECONDS = int(os.getenv("CSRF_MAX_AGE_SECONDS", "7200"))
 
+    # Cooking feed images (FeedPostImages): bytes on disk, metadata in MySQL.
+    FEED_UPLOAD_DIR = Path(os.getenv("FEED_UPLOAD_DIR", str(ROOT_DIR / "uploads" / "feed")))
+    # Four 5 MB images plus form fields; larger requests get HTTP 413.
+    MAX_CONTENT_LENGTH = 21 * 1024 * 1024
+
 
 class TestConfig(Config):
     TESTING = True

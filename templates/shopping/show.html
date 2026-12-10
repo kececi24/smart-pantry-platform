@@ -10,6 +10,9 @@
   <h1 class="title is-3 mt-2">{{ shopping_list.title }}
     {% if not is_open %}<span class="tag">Archived</span>{% endif %}
   </h1>
+  {% if shopping_list.updated_at %}
+    <p class="is-size-7 has-text-grey mb-4">Created {{ shopping_list.created_at.strftime('%Y-%m-%d %H:%M') }} · Last changed {{ shopping_list.updated_at.strftime('%Y-%m-%d %H:%M') }}</p>
+  {% endif %}
 
   {% for item in items %}
     <div class="box">
@@ -18,6 +21,11 @@
         {% elif item.state == 'purchased' %}<span class="tag is-warning is-light">Bought, not in pantry yet</span>
         {% else %}<span class="tag is-light">To buy</span>{% endif %}
       </p>
+      {% if item.source_recipe_title %}
+        <p class="is-size-7 has-text-grey">For recipe
+          <a href="{{ url_for('recipes.detail', recipe_id=item.source_recipe_id) }}">{{ item.source_recipe_title }}</a>
+        </p>
+      {% endif %}
       {% if is_open and item.state != 'confirmed' %}
         {% set ids = {'list_id': lid, 'ingredient_id': item.ingredient_id} %}
         <details class="mt-2" {{ 'open' if item.state == 'purchased' }}>

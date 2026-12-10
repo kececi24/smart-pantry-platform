@@ -78,6 +78,11 @@
                 href="{{ url_for('shopping.index') if active_user else url_for('auth.login', next=url_for('shopping.index')) }}"
                 {% if request.blueprint == 'shopping' %}aria-current="page"{% endif %}
               >Shopping</a>
+              <a
+                class="navbar-item {% if request.blueprint == 'feed' %}is-active{% endif %}"
+                href="{{ url_for('feed.index') if active_user else url_for('auth.login', next=url_for('feed.index')) }}"
+                {% if request.blueprint == 'feed' %}aria-current="page"{% endif %}
+              >Feed</a>
               <span class="navbar-item is-disabled" aria-disabled="true">Reports</span>
               {% if active_user and active_user.role == 'admin' %}
                 <a

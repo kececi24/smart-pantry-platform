@@ -13,6 +13,7 @@
     <a class="box" href="{{ url_for('shopping.show', list_id=l.list_id) }}">
       <strong>{{ l.title }}</strong><br>
       {{ l.item_count }} items · {{ l.purchased_count }} bought · {{ l.confirmed_count }} in pantry
+      {% if l.updated_at %}<br><span class="is-size-7 has-text-grey">Last changed {{ l.updated_at.strftime('%Y-%m-%d %H:%M') }}</span>{% endif %}
     </a>
   {% else %}
     <div class="notification is-info is-light">No {{ status }} lists.</div>

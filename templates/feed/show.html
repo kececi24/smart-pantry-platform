@@ -1,0 +1,149 @@
+{% extends "layout.html" %}
+{% from "_form_macros.html" import csrf_field %}
+{% block title %}Post by {{ post.author_name }}{% endblock %}
+{% macro comment_block(c, top_level) %}
+  {% set viewer = current_user() %}
+  {% set is_author = viewer and viewer.user_id == post.author_id %}
+  <div class="media" id="comment-{{ c.comment_id }}">
+    <div class="media-content">
+      <p class="is-size-7 has-text-grey"><strong>{{ c.author_name }}</strong> · {{ c.created_at.strftime('%Y-%m-%d %H:%M') }}</p>
+      <p class="{{ 'has-text-grey is-italic' if c.is_deleted }}" style="white-space: pre-line;">{{ c.body }}</p>
+      {% if not c.is_deleted %}
+        <div class="buttons are-small mt-1">
+          {% if top_level %}
+            <details><summary class="is-size-7">Reply</summary>
+              <form class="mt-1" method="post" action="{{ url_for('feed.add_comment', post_id=post.post_id) }}">
+                {{ csrf_field() }}
+                <input type="hidden" name="parent_comment_id" value="{{ c.comment_id }}">
+                <div class="field has-addons">
+                  <div class="control is-expanded"><input class="input is-small" name="body" maxlength="1000" required aria-label="Reply"></div>
+                  <div class="control"><button class="button is-small" type="submit">Send</button></div>
+                </div>
+              </form>
+            </details>
+          {% endif %}
+          {% if viewer and (viewer.user_id == c.author_id or is_author or viewer.role == 'admin') %}
+            <form method="post" action="{{ url_for('feed.delete_comment', post_id=post.post_id, comment_id=c.comment_id) }}">
+              {{ csrf_field() }}
+              <button class="button is-small is-text" type="submit">Delete</button>
+            </form>
+          {% endif %}
+        </div>
+      {% endif %}
+      {% for reply in c.replies %}{{ comment_block(reply, false) }}{% endfor %}
+    </div>
+  </div>
+{% endmacro %}
+{% block content %}
+{% set viewer = current_user() %}
+{% set is_author = viewer and viewer.user_id == post.author_id %}
+<section class="section"><div class="container is-max-desktop">
+  <a href="{{ url_for('feed.index') }}">← Feed</a>
+  <div class="mt-3">{% include "feed/_card.html" %}</div>
+
+  {% if detail.images %}
+  <div class="box">
+    <div class="columns is-multiline">
+      {% for img in detail.images %}
+        <div class="column is-half">
+          <img src="{{ url_for('feed.media', storage_key=img.storage_key) }}" alt="{{ img.alt_text or 'Photo ' ~ img.display_order }}" width="{{ img.width }}" height="{{ img.height }}" style="width: 100%; height: auto;">
+          {% if img.is_cover %}<span class="tag is-info is-light">Cover</span>{% endif %}
+          {% if is_author %}
+            <div class="buttons are-small mt-1">
+              {% if not img.is_cover %}
+              <form method="post" action="{{ url_for('feed.set_cover', post_id=post.post_id, image_id=img.image_id) }}">
+                {{ csrf_field() }}<button class="button is-small" type="submit">Make cover</button>
+              </form>
+              {% endif %}
+              <form method="post" action="{{ url_for('feed.remove_image', post_id=post.post_id, image_id=img.image_id) }}">
+                {{ csrf_field() }}<button class="button is-small is-danger is-light" type="submit">Remove</button>
+              </form>
+            </div>
+          {% endif %}
+        </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="box" id="comments">
+    <h2 class="title is-5">Comments</h2>
+    {% for c in detail.comments %}{{ comment_block(c, true) }}{% else %}<p class="has-text-grey">No comments yet.</p>{% endfor %}
+    <form class="mt-4" method="post" action="{{ url_for('feed.add_comment', post_id=post.post_id) }}">
+      {{ csrf_field() }}
+      <div class="field">
+        <label class="label" for="body">Add a comment</label>
+        <textarea class="textarea" id="body" name="body" maxlength="1000" rows="2" required></textarea>
+      </div>
+      <button class="button button-primary" type="submit">Comment</button>
+    </form>
+  </div>
+
+  {% if is_author %}
+  <div class="box">
+    <h2 class="title is-5">Manage post</h2>
+    {% if detail.images|length < max_images %}
+    <form method="post" action="{{ url_for('feed.add_image', post_id=post.post_id) }}" enctype="multipart/form-data">
+      {{ csrf_field() }}
+      <label class="label" for="image">Add a photo</label>
+      <div class="field has-addons">
+        <div class="control is-expanded"><input class="input" id="image" name="image" type="file" accept="image/jpeg,image/png,image/webp" required></div>
+        <div class="control"><input class="input" name="alt_text" maxlength="255" placeholder="Description" aria-label="Photo description"></div>
+        <div class="control"><button class="button" type="submit">Upload</button></div>
+      </div>
+    </form>
+    {% endif %}
+    <form class="mt-4" method="post" action="{{ url_for('feed.edit', post_id=post.post_id) }}">
+      {{ csrf_field() }}
+      <div class="field">
+        <label class="label" for="edit-caption">Caption</label>
+        <textarea class="textarea" id="edit-caption" name="caption" maxlength="2000" rows="2">{{ post.caption or '' }}</textarea>
+      </div>
+      <div class="columns">
+        <div class="column field">
+          <label class="label" for="edit-rating">Rating</label>
+          <div class="select"><select id="edit-rating" name="rating" {{ 'disabled' if not post.recipe_id }}>
+            <option value="">—</option>{% for n in range(1, 6) %}<option value="{{ n }}" {{ 'selected' if post.rating == n }}>{{ n }}</option>{% endfor %}
+          </select></div>
+        </div>
+        <div class="column field">
+          <label class="label" for="edit-minutes">Minutes</label>
+          <input class="input" id="edit-minutes" name="actual_prep_minutes" type="number" min="1" max="65535" value="{{ post.actual_prep_minutes or '' }}">
+        </div>
+        <div class="column field">
+          <label class="label" for="edit-visibility">Who can see it</label>
+          <div class="select"><select id="edit-visibility" name="visibility">
+            <option value="public" {{ 'selected' if post.visibility == 'public' }}>Everyone</option>
+            <option value="private" {{ 'selected' if post.visibility == 'private' }}>Only me</option>
+          </select></div>
+        </div>
+      </div>
+      <button class="button" type="submit">Save changes</button>
+    </form>
+    <form class="mt-4" method="post" action="{{ url_for('feed.delete', post_id=post.post_id) }}" onsubmit="return confirm('Delete this post with its photos and comments?')">
+      {{ csrf_field() }}
+      <button class="button is-danger is-light" type="submit">Delete post</button>
+    </form>
+  </div>
+  {% endif %}
+
+  {% if viewer and viewer.role == 'admin' %}
+  <div class="box">
+    <h2 class="title is-5">Moderation</h2>
+    <form method="post" action="{{ url_for('feed.moderate', post_id=post.post_id) }}">
+      {{ csrf_field() }}
+      {% if post.status == 'active' %}
+        <input type="hidden" name="action" value="hide">
+        <div class="field has-addons">
+          <div class="control is-expanded"><input class="input" name="reason" maxlength="255" placeholder="Reason" required aria-label="Reason"></div>
+          <div class="control"><button class="button is-warning" type="submit">Hide post</button></div>
+        </div>
+      {% else %}
+        <input type="hidden" name="action" value="restore">
+        <button class="button" type="submit">Restore post</button>
+      {% endif %}
+    </form>
+  </div>
+  {% endif %}
+</div></section>
+{% endblock %}

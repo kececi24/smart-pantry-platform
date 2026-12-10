@@ -20,6 +20,7 @@ class ShoppingList:
     title: str
     status: str
     created_at: datetime
+    updated_at: datetime | None = None
     item_count: int = 0
     purchased_count: int = 0
     confirmed_count: int = 0
@@ -36,6 +37,11 @@ class ShoppingListItem:
     quantity: Decimal
     is_purchased: bool
     purchased_pantry_item_id: int | None
+    # Migration 003: the recipe whose shortage created or topped up this line.
+    source_recipe_id: int | None = None
+    source_recipe_title: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
 
     @property
     def state(self) -> str:
