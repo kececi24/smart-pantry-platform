@@ -313,6 +313,29 @@ class FeedRepository:
             return [_image_from_row(row) for row in cursor.fetchall()]
 
     @staticmethod
+    def lock_storage_keys_for_author(connection, author_id: uuid.UUID) -> list[str]:
+        """Storage keys of every photo on the author's posts, for account deletion.
+
+        Locking the Users row first makes a concurrent post or photo insert for
+        this author wait (its foreign-key check needs that row) and then fail,
+        so no file can be added after the keys are read.
+        """
+        raw_id = uuid_to_db(author_id)
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT user_id FROM Users WHERE user_id = %s FOR UPDATE", (raw_id,))
+            cursor.execute(
+                """
+                SELECT fi.storage_key
+                FROM FeedPostImages fi
+                JOIN FeedPosts p ON p.post_id = fi.post_id
+                WHERE p.author_id = %s
+                FOR UPDATE
+                """,
+                (raw_id,),
+            )
+            return [str(row["storage_key"]) for row in cursor.fetchall()]
+
+    @staticmethod
     def storage_keys_for_post(connection, post_id: int) -> list[str]:
         with connection.cursor() as cursor:
             cursor.execute(

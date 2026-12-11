@@ -71,7 +71,7 @@ python manage.py db upgrade
 python manage.py db verify
 ```
 
-Generate and load the fixed-seed functional dataset (the 14 baseline tables; the feed tables start empty) or benchmark fixtures. `seed functional --reset` deletes and reloads the seeded tables, and feed posts are removed with their authors:
+Generate and load the fixed-seed functional dataset (the 14 baseline tables; the feed tables start empty) or benchmark fixtures. `seed functional --reset` deletes and reloads the seeded tables; feed posts are removed with their authors, and their photo files are deleted from `FEED_UPLOAD_DIR`:
 
 ```powershell
 python manage.py seed verify-dry-run
@@ -132,7 +132,7 @@ Then open `http://127.0.0.1:5000` in your browser.
 - `SECRET_KEY`: Set a random 32+ byte secret in `.env` outside local development (used for JWT and CSRF signing).
 - `COOKIE_SECURE`: Keep `0` for plain HTTP on `127.0.0.1` during local development; set `1` in HTTPS deployments.
 - `FLASK_DEBUG`: Set `1` for local auto-reload/debugger, `0` otherwise.
-- `FEED_UPLOAD_DIR` (optional): Folder for feed photos; defaults to `uploads/feed` in the project root. Photos must be JPEG, PNG, or WebP up to 5 MB (at most 4 per post); they are re-encoded as WebP without EXIF/GPS metadata and served only to members who can see the post.
+- `FEED_UPLOAD_DIR` (optional): Folder for feed photos; defaults to `uploads/feed` in the project root. Photos must be JPEG, PNG, or WebP up to 5 MB (at most 4 per post); they are re-encoded as WebP without EXIF/GPS metadata, served only to members who can see the post, and deleted from disk when their post or the author's account is deleted.
 
 ### Currently Wired Routes
 

@@ -20,6 +20,7 @@ from typing import Iterator
 import uuid
 
 from smart_pantry.core.identifiers import uuid_to_db
+from smart_pantry.core.images import feed_upload_dir, remove_images
 from smart_pantry.core.security import hash_password
 from smart_pantry.models.pantry import QUANTITY_QUANTUM
 from smart_pantry.seed_data import (
@@ -989,9 +990,15 @@ def validate_dataset_integrity(dataset: FunctionalSeedDataset) -> list[str]:
     return errors
 
 
-def reset_seeded_tables(connection) -> None:
-    """Clear transactional/seeded tables in reverse FK order while keeping reference data."""
+def reset_seeded_tables(connection, *, upload_dir=None) -> None:
+    """Clear transactional/seeded tables in reverse FK order while keeping reference data.
+
+    Feed posts are created at runtime, not seeded, but they belong to the users
+    removed here, so they are cleared too and their photo files are deleted once
+    the reset has been committed.
+    """
     tables_in_delete_order = (
+        "FeedPosts",  # cascades FeedPostImages, FeedPostLikes, FeedPostComments
         "ConsumptionItems",
         "ConsumptionEvents",
         "ShoppingListItems",
@@ -1004,6 +1011,8 @@ def reset_seeded_tables(connection) -> None:
         "UserPreferences",
     )
     with connection.cursor() as cursor:
+        cursor.execute("SELECT storage_key FROM FeedPostImages")
+        image_keys = [str(row["storage_key"]) for row in cursor.fetchall()]
         for table in tables_in_delete_order:
             cursor.execute(f"DELETE FROM {table}")
         cursor.execute("UPDATE Ingredients SET created_by = NULL")
@@ -1011,6 +1020,7 @@ def reset_seeded_tables(connection) -> None:
         cursor.execute("DELETE FROM DietaryTags WHERE tag_id > 6")
         cursor.execute("DELETE FROM Users")
     connection.commit()
+    remove_images(feed_upload_dir(upload_dir), image_keys)
 
 
 def load_functional_dataset(

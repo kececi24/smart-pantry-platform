@@ -13,6 +13,7 @@ from io import BytesIO
 import os
 from pathlib import Path
 import re
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -33,14 +34,18 @@ from smart_pantry.core.errors import (
 from smart_pantry.core.identifiers import new_uuid7, uuid_to_db
 from smart_pantry.core.images import (
     MAX_IMAGE_SIDE,
+    feed_upload_dir,
     is_valid_storage_key,
     process_image,
     read_limited,
+    remove_images,
 )
 from smart_pantry.core.migration_runner import discover_migrations, split_sql_statements
 from smart_pantry.models import feed as model
 from smart_pantry.models.feed import FeedComment, FeedImage, FeedPost, FeedPostDetail
 from smart_pantry.models.shopping import ShoppingList, ShoppingListItem
+from smart_pantry.seed_generator import reset_seeded_tables
+from smart_pantry.services.account_service import AccountService
 from smart_pantry.services.feed_service import FeedService
 from smart_pantry.services.shopping_service import ShoppingService
 
@@ -397,6 +402,67 @@ class ShoppingSourceRecipeTemplateTests(unittest.TestCase):
         self.assertEqual(data["updated_at"], NOW.isoformat())
 
 
+# ---------------------------------------------------------------- photo file cleanup
+
+
+class FeedFileCleanupTests(unittest.TestCase):
+    def setUp(self):
+        self.upload_dir = Path(tempfile.mkdtemp(prefix="feed-clean-"))
+        self.addCleanup(shutil.rmtree, self.upload_dir, ignore_errors=True)
+
+    def test_upload_dir_resolution(self):
+        self.assertEqual(feed_upload_dir(self.upload_dir), self.upload_dir)
+        self.assertEqual(feed_upload_dir(), Path(Config.FEED_UPLOAD_DIR))
+        app = create_app({"TESTING": True, "FEED_UPLOAD_DIR": self.upload_dir})
+        with app.app_context():
+            self.assertEqual(feed_upload_dir(), self.upload_dir)
+
+    def test_remove_images_never_raises(self):
+        key = f"{new_uuid7().hex}.webp"
+        (self.upload_dir / key).write_bytes(b"x")
+        with patch.object(Path, "unlink", side_effect=PermissionError("locked")):
+            remove_images(self.upload_dir, [key, "missing.webp"])
+        remove_images(self.upload_dir, [key, f"{new_uuid7().hex}.webp", "../secret.txt"])
+        self.assertEqual(list(self.upload_dir.iterdir()), [])
+
+    def test_seed_reset_clears_feed_rows_then_files(self):
+        key = f"{new_uuid7().hex}.webp"
+        keep = f"{new_uuid7().hex}.webp"
+        (self.upload_dir / key).write_bytes(b"x")
+        (self.upload_dir / keep).write_bytes(b"x")
+        log = []
+
+        class Cursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def execute(self, sql, params=None):
+                log.append(sql)
+
+            def fetchall(self):
+                return [{"storage_key": key}]
+
+        class Connection:
+            def cursor(self):
+                return Cursor()
+
+            def commit(self):
+                log.append("COMMIT")
+                # Files must still be there until the deletion is committed.
+                assert (self_dir / key).exists()
+
+        self_dir = self.upload_dir
+        reset_seeded_tables(Connection(), upload_dir=self.upload_dir)
+        deletes = [sql for sql in log if sql.startswith("DELETE")]
+        self.assertEqual(deletes[0], "DELETE FROM FeedPosts")
+        self.assertEqual(log[-1], "COMMIT")
+        self.assertFalse((self.upload_dir / key).exists())
+        self.assertTrue((self.upload_dir / keep).exists())  # not ours: left alone
+
+
 # ---------------------------------------------------------------- live MySQL
 
 
@@ -583,6 +649,46 @@ class FeedInteractionLiveTests(FeedLiveCase):
             (post_id, other),
         )[0]
         self.assertEqual((counts["posts"], counts["likes"]), (0, 0))
+
+    def test_account_deletion_removes_photo_files(self):
+        password = "StrongPass123!"
+        self.run_sql(
+            "UPDATE Users SET password_hash = %s WHERE user_id = %s",
+            (security.hash_password(password), uuid_to_db(self.author)),
+        )
+        own = FeedService.create_post(
+            self.author, {"caption": "pics"}, images=[(process_image(_picture()), None)],
+            upload_dir=self.upload_dir, connection=self.db,
+        )
+        FeedService.add_image(
+            self.author, own, process_image(_picture("PNG")),
+            upload_dir=self.upload_dir, connection=self.db,
+        )
+        FeedService.create_post(
+            self.viewer, {"caption": "theirs"}, images=[(process_image(_picture()), None)],
+            upload_dir=self.upload_dir, connection=self.db,
+        )
+        self.assertEqual(len(list(self.upload_dir.glob("*.webp"))), 3)
+
+        with self.assertRaises(ValidationError):  # wrong password keeps everything
+            AccountService.delete_account(
+                self.author, password="WrongPassword", upload_dir=self.upload_dir,
+                connection=self.db,
+            )
+        self.assertEqual(len(list(self.upload_dir.glob("*.webp"))), 3)
+
+        self.assertTrue(
+            AccountService.delete_account(
+                self.author, password=password, upload_dir=self.upload_dir,
+                connection=self.db,
+            )
+        )
+        self.users.remove(self.author)
+        remaining = list(self.upload_dir.glob("*.webp"))
+        self.assertEqual(len(remaining), 1)  # only the other member's photo
+        rows = self.run_sql("SELECT storage_key FROM FeedPostImages WHERE storage_key = %s",
+                            (remaining[0].name,))
+        self.assertEqual(len(rows), 1)
 
 
 class ShoppingSourceRecipeLiveTests(FeedLiveCase):

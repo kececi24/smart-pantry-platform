@@ -6,6 +6,7 @@ enforce business, validation, ownership, and role rules across repositories.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Sequence
 import uuid
 
@@ -18,6 +19,7 @@ from smart_pantry.core.errors import (
     ValidationError,
 )
 from smart_pantry.core.identifiers import new_uuid7
+from smart_pantry.core.images import feed_upload_dir, remove_images
 from smart_pantry.core.security import hash_password, normalize_email, verify_password
 from smart_pantry.models.account import (
     DietaryTag,
@@ -28,6 +30,7 @@ from smart_pantry.models.account import (
     validate_full_name,
     validate_preferences,
 )
+from smart_pantry.repositories.feed_repository import FeedRepository
 from smart_pantry.repositories.preference_repository import PreferenceRepository
 from smart_pantry.repositories.user_repository import UserRepository
 
@@ -246,9 +249,14 @@ class AccountService:
         *,
         password: str,
         confirmed: bool = True,
+        upload_dir: Path | None = None,
         connection=None,
     ) -> bool:
-        """Verify password and remove owned account and dependent records atomically (FR-19)."""
+        """Verify password and remove owned account and dependent records atomically (FR-19).
+
+        Feed rows go with the user through ON DELETE CASCADE; the photo files on
+        disk are removed only after the deletion has been committed.
+        """
         if not confirmed:
             raise ValidationError(
                 "Please confirm that you want to permanently delete your account.",
@@ -257,7 +265,10 @@ class AccountService:
 
         with transaction(connection) as conn:
             _verify_current_password(conn, user_id, password, field_name="password")
-            return UserRepository.delete_account_cascade(conn, user_id)
+            image_keys = FeedRepository.lock_storage_keys_for_author(conn, user_id)
+            deleted = UserRepository.delete_account_cascade(conn, user_id)
+        remove_images(feed_upload_dir(upload_dir), image_keys)
+        return deleted
 
     @staticmethod
     def admin_list_users(

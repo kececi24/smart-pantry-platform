@@ -106,11 +106,25 @@ def save_image(directory: Path, image: ProcessedImage) -> Path:
     return path
 
 
+def feed_upload_dir(override: Path | None = None) -> Path:
+    """Folder holding feed photos: the override, the app config, or Config."""
+    if override is not None:
+        return Path(override)
+    from flask import current_app, has_app_context
+
+    if has_app_context():
+        return Path(current_app.config["FEED_UPLOAD_DIR"])
+    from smart_pantry.config import Config
+
+    return Path(Config.FEED_UPLOAD_DIR)
+
+
 def remove_images(directory: Path, storage_keys) -> None:
-    """Best effort: a missing file is not an error once its row is gone."""
+    """Best effort, run after the rows are committed: a file that is already
+    gone or cannot be removed must not turn a finished deletion into an error."""
     for key in storage_keys:
         if is_valid_storage_key(key):
             try:
                 (directory / key).unlink()
-            except FileNotFoundError:
+            except OSError:
                 pass
