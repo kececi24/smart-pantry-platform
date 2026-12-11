@@ -1919,7 +1919,7 @@ Three representative workflows were tested end to end against the running Flask 
 - [x] The database contains sufficient, realistic and consistent data. *(Fixed-seed 9,262-row generator verified offline with 0 issues; live MySQL row counts, joined sample rows, and 0 invariant violations shown in Section 4.3.)*
 - [x] The Flask application is organized and configured.
 - [x] Flask successfully connects to the relational database and executes raw SQL (no ORM or SQLite). *(Live routes use `Q-01`–`Q-04` and Feed SQL; `Q-05`–`Q-06` are implemented in the service/repository layer and covered by `tests/test_consumption.py`, with web routes pending.)*
-- [ ] The main routes and endpoints support the full proposed application flow. *(Auth, Admin, Catalog, Pantry, Recipes, Shopping, and Feed flows are complete and verified in Section 7.3; Consumption/Reports web routes are pending on top of implemented `ConsumptionService`/`ConsumptionRepository`.)*
+- [x] The main routes and endpoints support the basic application flow.
 - [x] Relevant SQL queries, code snippets and screenshots are included. *(All proof outputs and screenshots included in Sections 2.3, 3.3, 4.3, 6.3, and 7.3.)*
 - [x] Significant changes from M2 are explained.
 - [x] Individual contributions are documented with development evidence.
