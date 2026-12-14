@@ -43,6 +43,7 @@ from smart_pantry.seed_generator import (
     DEFAULT_REFERENCE_DATE,
     DEFAULT_SEED,
     generate_functional_dataset,
+    load_extended_dataset,
     load_functional_dataset,
     load_pantry_benchmark,
     load_recipe_benchmark,
@@ -67,6 +68,16 @@ EXPECTED_DOMAIN_TABLES = {
     "consumptionitems",
     "userdietarytags",
     "recipedietarytags",
+    "feedposts",
+    "feedpostimages",
+    "feedpostlikes",
+    "feedpostcomments",
+    "allergens",
+    "ingredientallergens",
+    "ingredientdietarytags",
+    "userfollows",
+    "savedrecipes",
+    "feedpostbookmarks",
 }
 
 
@@ -132,7 +143,9 @@ def verify(connection) -> bool:
 
     missing = EXPECTED_DOMAIN_TABLES - present
     print(f"MySQL version: {version}")
-    print(f"Domain tables: {len(EXPECTED_DOMAIN_TABLES - missing)}/14")
+    print(
+        f"Domain tables: {len(EXPECTED_DOMAIN_TABLES - missing)}/{len(EXPECTED_DOMAIN_TABLES)}"
+    )
     print(f"Foreign keys: {foreign_keys}")
     print(f"Check constraints: {checks}")
     if missing:
@@ -219,6 +232,10 @@ def _run_seed_command(args: argparse.Namespace) -> int:
             print(
                 f"Loaded benchmark Recipes: {recipes_count}, RecipeIngredients: {lines_count}"
             )
+        elif args.action == "extended":
+            counts = load_extended_dataset(connection)
+            for table_name, count in counts.items():
+                print(f"Loaded {table_name}: {count}")
     finally:
         connection.close()
     return 0
@@ -301,7 +318,13 @@ def main() -> int:
     seed_parser = subparsers.add_parser("seed", help="Deterministic dataset seeding")
     seed_parser.add_argument(
         "action",
-        choices=["functional", "benchmark-pantry", "benchmark-recipes", "verify-dry-run"],
+        choices=[
+            "functional",
+            "extended",
+            "benchmark-pantry",
+            "benchmark-recipes",
+            "verify-dry-run",
+        ],
     )
     seed_parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     seed_parser.add_argument(

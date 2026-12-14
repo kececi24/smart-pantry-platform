@@ -9,9 +9,13 @@ import uuid
 from smart_pantry.core.errors import ConflictError, ValidationError
 from smart_pantry.core.identifiers import uuid_from_db, uuid_to_db
 from smart_pantry.models.pantry import (
+    ALLOWED_ALLERGEN_RELATIONS,
     ALLOWED_MEASUREMENT_TYPES,
+    Allergen,
     Ingredient,
+    IngredientAllergen,
     IngredientCommand,
+    IngredientDietaryTag,
     Unit,
     UnitCommand,
 )
@@ -41,10 +45,14 @@ def _row_to_unit(row: dict) -> Unit:
     )
 
 
+def _opt_decimal(value: object) -> Decimal | None:
+    return Decimal(str(value)) if value is not None else None
+
+
 def _row_to_ingredient(row: dict) -> Ingredient:
     raw_creator = row.get("created_by")
     creator = uuid_from_db(bytes(raw_creator)) if raw_creator is not None else None
-    raw_multiplier = row.get("base_multiplier")
+    raw_shelf_life = row.get("default_shelf_life_days")
     return Ingredient(
         ingredient_id=int(row["ingredient_id"]),
         name=str(row["name"]),
@@ -54,9 +62,61 @@ def _row_to_ingredient(row: dict) -> Ingredient:
         default_unit_symbol=str(row.get("default_unit_symbol") or ""),
         default_unit_name=str(row.get("default_unit_name") or ""),
         measurement_type=str(row.get("measurement_type") or ""),
-        base_multiplier=(
-            Decimal(str(raw_multiplier)) if raw_multiplier is not None else None
+        base_multiplier=_opt_decimal(row.get("base_multiplier")),
+        description=row.get("description"),
+        barcode=row.get("barcode"),
+        brand=row.get("brand"),
+        default_storage_type=row.get("default_storage_type"),
+        default_shelf_life_days=(
+            int(raw_shelf_life) if raw_shelf_life is not None else None
         ),
+        is_perishable=bool(row.get("is_perishable") or 0),
+        is_verified=bool(row.get("is_verified") or 0),
+        status=str(row.get("status") or "active"),
+        calories_kcal=_opt_decimal(row.get("calories_kcal")),
+        protein_g=_opt_decimal(row.get("protein_g")),
+        carbohydrate_g=_opt_decimal(row.get("carbohydrate_g")),
+        fat_g=_opt_decimal(row.get("fat_g")),
+        nutrition_basis_quantity=_opt_decimal(row.get("nutrition_basis_quantity")),
+    )
+
+
+_INGREDIENT_SELECT_COLUMNS = """
+    i.ingredient_id,
+    i.name,
+    i.category,
+    i.default_unit_id,
+    i.created_by,
+    i.description,
+    i.barcode,
+    i.brand,
+    i.default_storage_type,
+    i.default_shelf_life_days,
+    i.is_perishable,
+    i.is_verified,
+    i.status,
+    i.calories_kcal,
+    i.protein_g,
+    i.carbohydrate_g,
+    i.fat_g,
+    i.nutrition_basis_quantity,
+    u.symbol AS default_unit_symbol,
+    u.full_name AS default_unit_name,
+    u.measurement_type,
+    u.base_multiplier
+"""
+
+
+def _ingredient_conflict_from_exc(exc: Exception) -> ConflictError:
+    message = str(exc)
+    if "uq_ingredients_barcode" in message or "barcode" in message:
+        return ConflictError(
+            "An ingredient with that barcode already exists.",
+            field_errors={"barcode": "An ingredient with this barcode already exists."},
+        )
+    return ConflictError(
+        "An ingredient with that canonical name already exists.",
+        field_errors={"name": "An ingredient with this name already exists."},
     )
 
 
@@ -221,6 +281,8 @@ class IngredientRepository:
         query: str | None = None,
         category: str | None = None,
         measurement_type: str | None = None,
+        exclude_allergen_id: int | None = None,
+        dietary_tag_id: int | None = None,
         sort: str = "name_asc",
         page: int = 1,
         per_page: int = 25,
@@ -253,6 +315,20 @@ class IngredientRepository:
                 conditions.append("u.measurement_type = %s")
                 params.append(cleaned_type)
 
+        if exclude_allergen_id is not None:
+            conditions.append(
+                "NOT EXISTS (SELECT 1 FROM IngredientAllergens ia "
+                "WHERE ia.ingredient_id = i.ingredient_id AND ia.allergen_id = %s)"
+            )
+            params.append(int(exclude_allergen_id))
+
+        if dietary_tag_id is not None:
+            conditions.append(
+                "EXISTS (SELECT 1 FROM IngredientDietaryTags idt "
+                "WHERE idt.ingredient_id = i.ingredient_id AND idt.tag_id = %s)"
+            )
+            params.append(int(dietary_tag_id))
+
         where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         safe_page = max(1, int(page))
         safe_per_page = max(1, min(100, int(per_page)))
@@ -265,16 +341,7 @@ class IngredientRepository:
             {where_clause}
         """
         data_sql = f"""
-            SELECT
-                i.ingredient_id,
-                i.name,
-                i.category,
-                i.default_unit_id,
-                i.created_by,
-                u.symbol AS default_unit_symbol,
-                u.full_name AS default_unit_name,
-                u.measurement_type,
-                u.base_multiplier
+            SELECT {_INGREDIENT_SELECT_COLUMNS}
             FROM Ingredients i
             INNER JOIN Units u ON u.unit_id = i.default_unit_id
             {where_clause}
@@ -304,17 +371,8 @@ class IngredientRepository:
     def list_all_summary(self, connection) -> list[Ingredient]:
         with connection.cursor() as cursor:
             cursor.execute(
-                """
-                SELECT
-                    i.ingredient_id,
-                    i.name,
-                    i.category,
-                    i.default_unit_id,
-                    i.created_by,
-                    u.symbol AS default_unit_symbol,
-                    u.full_name AS default_unit_name,
-                    u.measurement_type,
-                    u.base_multiplier
+                f"""
+                SELECT {_INGREDIENT_SELECT_COLUMNS}
                 FROM Ingredients i
                 INNER JOIN Units u ON u.unit_id = i.default_unit_id
                 ORDER BY i.name ASC, i.ingredient_id ASC
@@ -325,17 +383,8 @@ class IngredientRepository:
     def get(self, connection, ingredient_id: int) -> Ingredient | None:
         with connection.cursor() as cursor:
             cursor.execute(
-                """
-                SELECT
-                    i.ingredient_id,
-                    i.name,
-                    i.category,
-                    i.default_unit_id,
-                    i.created_by,
-                    u.symbol AS default_unit_symbol,
-                    u.full_name AS default_unit_name,
-                    u.measurement_type,
-                    u.base_multiplier
+                f"""
+                SELECT {_INGREDIENT_SELECT_COLUMNS}
                 FROM Ingredients i
                 INNER JOIN Units u ON u.unit_id = i.default_unit_id
                 WHERE i.ingredient_id = %s
@@ -375,24 +424,38 @@ class IngredientRepository:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
-                    INSERT INTO Ingredients (name, category, default_unit_id, created_by)
-                    VALUES (%s, %s, %s, %s)
+                    INSERT INTO Ingredients (
+                        name, category, default_unit_id, created_by,
+                        description, barcode, brand, default_storage_type,
+                        default_shelf_life_days, is_perishable,
+                        calories_kcal, protein_g, carbohydrate_g, fat_g,
+                        nutrition_basis_quantity
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         command.name,
                         command.category,
                         command.default_unit_id,
                         creator_bytes,
+                        command.description,
+                        command.barcode,
+                        command.brand,
+                        command.default_storage_type,
+                        command.default_shelf_life_days,
+                        1 if command.is_perishable else 0,
+                        command.calories_kcal,
+                        command.protein_g,
+                        command.carbohydrate_g,
+                        command.fat_g,
+                        command.nutrition_basis_quantity,
                     ),
                 )
                 ingredient_id = int(cursor.lastrowid)
         except Exception as exc:
             code = _mysql_error_code(exc)
             if code == 1062:
-                raise ConflictError(
-                    "An ingredient with that canonical name already exists.",
-                    field_errors={"name": "An ingredient with this name already exists."},
-                ) from exc
+                raise _ingredient_conflict_from_exc(exc) from exc
             if code == 1452:
                 raise ValidationError(
                     "The selected default unit does not exist.",
@@ -408,7 +471,10 @@ class IngredientRepository:
         connection,
         ingredient_id: int,
         command: IngredientCommand,
+        *,
+        updated_by: uuid.UUID | None = None,
     ) -> Ingredient | None:
+        updater_bytes = uuid_to_db(updated_by) if updated_by is not None else None
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -416,23 +482,44 @@ class IngredientRepository:
                     UPDATE Ingredients
                     SET name = %s,
                         category = %s,
-                        default_unit_id = %s
+                        default_unit_id = %s,
+                        description = %s,
+                        barcode = %s,
+                        brand = %s,
+                        default_storage_type = %s,
+                        default_shelf_life_days = %s,
+                        is_perishable = %s,
+                        calories_kcal = %s,
+                        protein_g = %s,
+                        carbohydrate_g = %s,
+                        fat_g = %s,
+                        nutrition_basis_quantity = %s,
+                        updated_by = COALESCE(%s, updated_by)
                     WHERE ingredient_id = %s
                     """,
                     (
                         command.name,
                         command.category,
                         command.default_unit_id,
+                        command.description,
+                        command.barcode,
+                        command.brand,
+                        command.default_storage_type,
+                        command.default_shelf_life_days,
+                        1 if command.is_perishable else 0,
+                        command.calories_kcal,
+                        command.protein_g,
+                        command.carbohydrate_g,
+                        command.fat_g,
+                        command.nutrition_basis_quantity,
+                        updater_bytes,
                         ingredient_id,
                     ),
                 )
         except Exception as exc:
             code = _mysql_error_code(exc)
             if code == 1062:
-                raise ConflictError(
-                    "An ingredient with that canonical name already exists.",
-                    field_errors={"name": "An ingredient with this name already exists."},
-                ) from exc
+                raise _ingredient_conflict_from_exc(exc) from exc
             if code == 1452:
                 raise ValidationError(
                     "The selected default unit does not exist.",
@@ -440,6 +527,139 @@ class IngredientRepository:
                 ) from exc
             raise
         return self.get(connection, ingredient_id)
+
+    def list_allergens(self, connection) -> list[Allergen]:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT allergen_id, name, slug
+                FROM Allergens
+                ORDER BY allergen_id ASC
+                """
+            )
+            return [
+                Allergen(
+                    allergen_id=int(row["allergen_id"]),
+                    name=str(row["name"]),
+                    slug=str(row["slug"]),
+                )
+                for row in cursor.fetchall()
+            ]
+
+    def list_dietary_tags(self, connection) -> list[IngredientDietaryTag]:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT tag_id, name, slug
+                FROM DietaryTags
+                ORDER BY name ASC
+                """
+            )
+            return [
+                IngredientDietaryTag(
+                    tag_id=int(row["tag_id"]),
+                    name=str(row["name"]),
+                    slug=str(row.get("slug") or ""),
+                )
+                for row in cursor.fetchall()
+            ]
+
+    def list_ingredient_allergens(
+        self, connection, ingredient_id: int
+    ) -> list[IngredientAllergen]:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT a.allergen_id, a.name, a.slug, ia.relation_type
+                FROM IngredientAllergens ia
+                INNER JOIN Allergens a ON a.allergen_id = ia.allergen_id
+                WHERE ia.ingredient_id = %s
+                ORDER BY a.allergen_id ASC
+                """,
+                (ingredient_id,),
+            )
+            return [
+                IngredientAllergen(
+                    allergen_id=int(row["allergen_id"]),
+                    name=str(row["name"]),
+                    slug=str(row["slug"]),
+                    relation_type=str(row["relation_type"]),
+                )
+                for row in cursor.fetchall()
+            ]
+
+    def replace_ingredient_allergens(
+        self,
+        connection,
+        ingredient_id: int,
+        pairs: list[tuple[int, str]],
+    ) -> None:
+        cleaned: list[tuple[int, str]] = []
+        seen: set[int] = set()
+        for allergen_id, relation_type in pairs:
+            aid = int(allergen_id)
+            if aid in seen:
+                continue
+            seen.add(aid)
+            rel = relation_type if relation_type in ALLOWED_ALLERGEN_RELATIONS else "contains"
+            cleaned.append((aid, rel))
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM IngredientAllergens WHERE ingredient_id = %s",
+                (ingredient_id,),
+            )
+            for aid, rel in cleaned:
+                cursor.execute(
+                    """
+                    INSERT INTO IngredientAllergens (ingredient_id, allergen_id, relation_type)
+                    VALUES (%s, %s, %s)
+                    """,
+                    (ingredient_id, aid, rel),
+                )
+
+    def list_ingredient_dietary_tags(
+        self, connection, ingredient_id: int
+    ) -> list[IngredientDietaryTag]:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT dt.tag_id, dt.name, dt.slug
+                FROM IngredientDietaryTags idt
+                INNER JOIN DietaryTags dt ON dt.tag_id = idt.tag_id
+                WHERE idt.ingredient_id = %s
+                ORDER BY dt.name ASC
+                """,
+                (ingredient_id,),
+            )
+            return [
+                IngredientDietaryTag(
+                    tag_id=int(row["tag_id"]),
+                    name=str(row["name"]),
+                    slug=str(row.get("slug") or ""),
+                )
+                for row in cursor.fetchall()
+            ]
+
+    def replace_ingredient_dietary_tags(
+        self,
+        connection,
+        ingredient_id: int,
+        tag_ids: list[int],
+    ) -> None:
+        unique_ids = list(dict.fromkeys(int(t) for t in tag_ids if int(t) > 0))
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM IngredientDietaryTags WHERE ingredient_id = %s",
+                (ingredient_id,),
+            )
+            for tag_id in unique_ids:
+                cursor.execute(
+                    """
+                    INSERT INTO IngredientDietaryTags (ingredient_id, tag_id)
+                    VALUES (%s, %s)
+                    """,
+                    (ingredient_id, tag_id),
+                )
 
     def delete(self, connection, ingredient_id: int) -> bool:
         try:

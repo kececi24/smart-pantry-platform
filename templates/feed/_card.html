@@ -2,10 +2,15 @@
 {# One feed post summary. Expects `post`. #}
 <article class="box" id="post-{{ post.post_id }}">
   <p class="is-size-7 has-text-grey">
-    <strong>{{ post.author_name }}</strong> · {{ post.created_at.strftime('%Y-%m-%d %H:%M') }}
+    <a href="{{ url_for('social.profile', user_id=post.author_id) }}"><strong>{{ post.author_name }}</strong></a> · {{ post.created_at.strftime('%Y-%m-%d %H:%M') }}
     {% if post.visibility == 'private' %}<span class="tag is-light">Only me</span>{% endif %}
     {% if post.status == 'hidden' %}<span class="tag is-danger is-light">Hidden by moderator</span>{% endif %}
     {% if post.is_verified_cook %}<span class="tag is-success is-light">Verified cook</span>{% endif %}
+    {% if post.pantry_ready is true %}
+      <span class="tag is-success is-light">Ready to cook</span>
+    {% elif post.pantry_ready is false and post.pantry_missing_count %}
+      <span class="tag is-warning is-light">Missing {{ post.pantry_missing_count }} ingredient{{ '' if post.pantry_missing_count == 1 else 's' }}</span>
+    {% endif %}
   </p>
   {% if post.cover_storage_key %}
     <a href="{{ url_for('feed.show', post_id=post.post_id) }}">
@@ -30,6 +35,25 @@
         </button>
       </form>
       <a class="level-item button is-small" href="{{ url_for('feed.show', post_id=post.post_id, _anchor='comments') }}">Comments ({{ post.comment_count }})</a>
+      <form class="level-item" method="post" action="{{ url_for('social.toggle_bookmark', post_id=post.post_id) }}">
+        {{ csrf_field() }}
+        <input type="hidden" name="bookmarked" value="{{ 0 if post.bookmarked_by_viewer else 1 }}">
+        <input type="hidden" name="next" value="{{ request.full_path if request.endpoint == 'feed.index' else url_for('feed.show', post_id=post.post_id) }}">
+        <button class="button is-small {{ 'is-link is-light' if post.bookmarked_by_viewer }}" type="submit">
+          {{ '🔖 Bookmarked' if post.bookmarked_by_viewer else 'Bookmark' }}
+        </button>
+      </form>
+      {% if post.recipe_id and post.recipe_title %}
+        <form class="level-item" method="post" action="{{ url_for('recipes.toggle_save', recipe_id=post.recipe_id) }}">
+          {{ csrf_field() }}
+          <input type="hidden" name="saved" value="{{ 0 if post.recipe_saved_by_viewer else 1 }}">
+          <input type="hidden" name="source_post_id" value="{{ post.post_id }}">
+          <input type="hidden" name="next" value="{{ request.full_path if request.endpoint == 'feed.index' else url_for('feed.show', post_id=post.post_id) }}">
+          <button class="button is-small {{ 'is-info is-light' if post.recipe_saved_by_viewer }}" type="submit">
+            {{ '★ Recipe saved' if post.recipe_saved_by_viewer else '☆ Save recipe' }}
+          </button>
+        </form>
+      {% endif %}
     </div>
   </div>
 </article>

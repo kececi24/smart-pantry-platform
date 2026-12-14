@@ -83,7 +83,11 @@
                 href="{{ url_for('feed.index') if active_user else url_for('auth.login', next=url_for('feed.index')) }}"
                 {% if request.blueprint == 'feed' %}aria-current="page"{% endif %}
               >Feed</a>
-              <span class="navbar-item is-disabled" aria-disabled="true">Reports</span>
+              <a
+                class="navbar-item {% if request.blueprint in ('reports', 'consumption') %}is-active{% endif %}"
+                href="{{ url_for('reports.monthly') if active_user else url_for('auth.login', next=url_for('reports.monthly')) }}"
+                {% if request.blueprint in ('reports', 'consumption') %}aria-current="page"{% endif %}
+              >Reports</a>
               {% if active_user and active_user.role == 'admin' %}
                 <a
                   class="navbar-item {% if request.endpoint == 'admin.users_index' %}is-active{% endif %}"

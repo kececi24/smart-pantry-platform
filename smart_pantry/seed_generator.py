@@ -997,8 +997,14 @@ def reset_seeded_tables(connection, *, upload_dir=None) -> None:
     removed here, so they are cleared too and their photo files are deleted once
     the reset has been committed.
     """
-    tables_in_delete_order = (
-        "FeedPosts",  # cascades FeedPostImages, FeedPostLikes, FeedPostComments
+    optional_tables_in_delete_order = (
+        "FeedPostBookmarks",
+        "SavedRecipes",
+        "UserFollows",
+        "IngredientAllergens",
+        "IngredientDietaryTags",
+    )
+    baseline_tables_in_delete_order = (
         "ConsumptionItems",
         "ConsumptionEvents",
         "ShoppingListItems",
@@ -1013,7 +1019,17 @@ def reset_seeded_tables(connection, *, upload_dir=None) -> None:
     with connection.cursor() as cursor:
         cursor.execute("SELECT storage_key FROM FeedPostImages")
         image_keys = [str(row["storage_key"]) for row in cursor.fetchall()]
-        for table in tables_in_delete_order:
+        cursor.execute("DELETE FROM FeedPosts")
+        cursor.execute("SHOW TABLES")
+        existing_tables = {
+            str(next(iter(row.values()))).lower()
+            for row in cursor.fetchall()
+            if isinstance(row, dict) and row
+        }
+        for table in optional_tables_in_delete_order:
+            if table.lower() in existing_tables:
+                cursor.execute(f"DELETE FROM {table}")
+        for table in baseline_tables_in_delete_order:
             cursor.execute(f"DELETE FROM {table}")
         cursor.execute("UPDATE Ingredients SET created_by = NULL")
         cursor.execute("DELETE FROM Ingredients WHERE ingredient_id > 25")
@@ -1060,14 +1076,33 @@ def load_functional_dataset(
                     for u in dataset.units
                 ],
             )
-            cursor.executemany(
-                """
-                INSERT INTO DietaryTags (tag_id, name)
-                VALUES (%s, %s)
-                ON DUPLICATE KEY UPDATE name = VALUES(name)
-                """,
-                [(t["tag_id"], t["name"]) for t in dataset.dietary_tags],
-            )
+            cursor.execute("SHOW COLUMNS FROM DietaryTags LIKE 'slug'")
+            has_tag_slug = cursor.fetchone() is not None
+            if has_tag_slug:
+                cursor.executemany(
+                    """
+                    INSERT INTO DietaryTags (tag_id, name, slug)
+                    VALUES (%s, %s, %s)
+                    ON DUPLICATE KEY UPDATE name = VALUES(name), slug = VALUES(slug)
+                    """,
+                    [
+                        (
+                            t["tag_id"],
+                            t["name"],
+                            t["name"].strip().lower().replace(" ", "-"),
+                        )
+                        for t in dataset.dietary_tags
+                    ],
+                )
+            else:
+                cursor.executemany(
+                    """
+                    INSERT INTO DietaryTags (tag_id, name)
+                    VALUES (%s, %s)
+                    ON DUPLICATE KEY UPDATE name = VALUES(name)
+                    """,
+                    [(t["tag_id"], t["name"]) for t in dataset.dietary_tags],
+                )
             cursor.executemany(
                 """
                 INSERT INTO Users (
@@ -1404,3 +1439,140 @@ def load_recipe_benchmark(
             connection.rollback()
             raise
     return recipes_inserted, lines_inserted
+
+
+def load_extended_dataset(connection) -> dict[str, int]:
+    """Populate idempotent 1NF allergen/dietary links, follows, saves, and bookmarks."""
+    allergen_rules: dict[str, tuple[tuple[str, str], ...]] = {
+        "flour": (("gluten", "contains"),),
+        "wheat": (("gluten", "contains"),),
+        "pasta": (("gluten", "contains"),),
+        "bread": (("gluten", "contains"),),
+        "barley": (("gluten", "contains"),),
+        "couscous": (("gluten", "contains"),),
+        "oats": (("gluten", "may_contain"),),
+        "milk": (("dairy", "contains"),),
+        "butter": (("dairy", "contains"),),
+        "yogurt": (("dairy", "contains"),),
+        "cheese": (("dairy", "contains"),),
+        "cream": (("dairy", "contains"),),
+        "kefir": (("dairy", "contains"),),
+        "egg": (("eggs", "contains"),),
+        "peanut": (("peanuts", "contains"),),
+        "almond": (("tree-nuts", "contains"),),
+        "walnut": (("tree-nuts", "contains"),),
+        "cashew": (("tree-nuts", "contains"),),
+        "hazelnut": (("tree-nuts", "contains"),),
+        "soy": (("soy", "contains"),),
+        "tofu": (("soy", "contains"),),
+        "salmon": (("fish", "contains"),),
+        "sardine": (("fish", "contains"),),
+        "tuna": (("fish", "contains"),),
+        "shrimp": (("shellfish", "contains"),),
+        "sesame": (("sesame", "contains"),),
+        "tahini": (("sesame", "contains"),),
+    }
+
+    counts = {
+        "IngredientAllergens": 0,
+        "IngredientDietaryTags": 0,
+        "UserFollows": 0,
+        "SavedRecipes": 0,
+        "FeedPostBookmarks": 0,
+    }
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT allergen_id, slug FROM Allergens")
+            allergen_by_slug = {str(r["slug"]): int(r["allergen_id"]) for r in cursor.fetchall()}
+            cursor.execute("SELECT tag_id, name FROM DietaryTags")
+            tag_by_name = {str(r["name"]): int(r["tag_id"]) for r in cursor.fetchall()}
+            cursor.execute("SELECT ingredient_id, name FROM Ingredients")
+            ingredients = [(int(r["ingredient_id"]), str(r["name"])) for r in cursor.fetchall()]
+
+            allergen_rows: list[tuple[int, int, str]] = []
+            diet_rows: list[tuple[int, int]] = []
+            for ing_id, ing_name in ingredients:
+                lower = ing_name.lower()
+                matched_allergens: set[str] = set()
+                for keyword, entries in allergen_rules.items():
+                    if keyword in lower:
+                        for slug, rel in entries:
+                            aid = allergen_by_slug.get(slug)
+                            if aid is not None:
+                                allergen_rows.append((ing_id, aid, rel))
+                                matched_allergens.add(slug)
+
+                is_meat = any(k in lower for k in ("chicken", "beef", "lamb", "turkey", "sausage"))
+                is_fish = bool(matched_allergens & {"fish", "shellfish"})
+                is_animal = is_meat or is_fish or bool(matched_allergens & {"dairy", "eggs"}) or "honey" in lower
+                if not is_animal and "Vegan" in tag_by_name:
+                    diet_rows.append((ing_id, tag_by_name["Vegan"]))
+                if not is_meat and not is_fish and "Vegetarian" in tag_by_name:
+                    diet_rows.append((ing_id, tag_by_name["Vegetarian"]))
+                if "gluten" not in matched_allergens and "Gluten-Free" in tag_by_name:
+                    diet_rows.append((ing_id, tag_by_name["Gluten-Free"]))
+                if "dairy" not in matched_allergens and "Dairy-Free" in tag_by_name:
+                    diet_rows.append((ing_id, tag_by_name["Dairy-Free"]))
+                if not (matched_allergens & {"peanuts", "tree-nuts"}) and "Nut-Free" in tag_by_name:
+                    diet_rows.append((ing_id, tag_by_name["Nut-Free"]))
+                if "eggs" not in matched_allergens and "Egg-Free" in tag_by_name:
+                    diet_rows.append((ing_id, tag_by_name["Egg-Free"]))
+
+            if allergen_rows:
+                cursor.executemany(
+                    """
+                    INSERT IGNORE INTO IngredientAllergens (ingredient_id, allergen_id, relation_type)
+                    VALUES (%s, %s, %s)
+                    """,
+                    allergen_rows,
+                )
+                counts["IngredientAllergens"] = cursor.rowcount
+            if diet_rows:
+                cursor.executemany(
+                    """
+                    INSERT IGNORE INTO IngredientDietaryTags (ingredient_id, tag_id)
+                    VALUES (%s, %s)
+                    """,
+                    diet_rows,
+                )
+                counts["IngredientDietaryTags"] = cursor.rowcount
+
+            cursor.execute(
+                "SELECT user_id FROM Users WHERE role = 'member' AND is_active = 1 ORDER BY normalized_email ASC LIMIT 10"
+            )
+            users = [bytes(r["user_id"]) for r in cursor.fetchall()]
+            cursor.execute(
+                "SELECT recipe_id FROM Recipes WHERE status = 'published' ORDER BY recipe_id ASC LIMIT 10"
+            )
+            recipes = [int(r["recipe_id"]) for r in cursor.fetchall()]
+            cursor.execute(
+                "SELECT post_id FROM FeedPosts WHERE status = 'active' AND visibility = 'public' ORDER BY post_id ASC LIMIT 5"
+            )
+            posts = [int(r["post_id"]) for r in cursor.fetchall()]
+
+            if len(users) >= 4:
+                follows = [(users[0], users[1]), (users[0], users[2]), (users[1], users[0]), (users[1], users[2])]
+                cursor.executemany(
+                    "INSERT IGNORE INTO UserFollows (follower_id, followee_id) VALUES (%s, %s)",
+                    follows,
+                )
+                counts["UserFollows"] = cursor.rowcount
+            if users and recipes:
+                saves = [(users[0], r_id, posts[0] if posts and idx == 0 else None) for idx, r_id in enumerate(recipes[:4])]
+                cursor.executemany(
+                    "INSERT IGNORE INTO SavedRecipes (user_id, recipe_id, source_post_id) VALUES (%s, %s, %s)",
+                    saves,
+                )
+                counts["SavedRecipes"] = cursor.rowcount
+            if len(users) >= 2 and posts:
+                bookmarks = [(users[0], p_id) for p_id in posts] + [(users[1], p_id) for p_id in posts[:1]]
+                cursor.executemany(
+                    "INSERT IGNORE INTO FeedPostBookmarks (user_id, post_id) VALUES (%s, %s)",
+                    bookmarks,
+                )
+                counts["FeedPostBookmarks"] = cursor.rowcount
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    return counts

@@ -15,12 +15,12 @@ from smart_pantry.models.account import VALID_ROLES, User, UserAuthRecord, coerc
 
 
 _PUBLIC_COLUMNS = (
-    "user_id, full_name, normalized_email, role, is_active, "
-    "token_version, created_at, updated_at"
+    "user_id, username, full_name, normalized_email, avatar_url, bio, "
+    "role, is_active, token_version, created_at, updated_at"
 )
 _AUTH_COLUMNS = (
-    "user_id, full_name, normalized_email, password_hash, role, "
-    "is_active, token_version, created_at, updated_at"
+    "user_id, username, full_name, normalized_email, password_hash, "
+    "avatar_url, bio, role, is_active, token_version, created_at, updated_at"
 )
 
 
@@ -38,6 +38,9 @@ def _row_to_user(row: dict) -> User:
         token_version=int(row["token_version"]),
         created_at=row.get("created_at"),
         updated_at=row.get("updated_at"),
+        username=row.get("username"),
+        avatar_url=row.get("avatar_url"),
+        bio=row.get("bio"),
     )
 
 
@@ -161,18 +164,34 @@ class UserRepository:
         *,
         full_name: str,
         normalized_email: str,
+        username: str | None = None,
+        avatar_url: str | None = None,
+        bio: str | None = None,
     ) -> User:
-        """Update full_name and normalized_email for user_id, then return updated User."""
+        """Update profile fields for user_id, then return updated User."""
         raw_id = uuid_to_db(user_id)
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "UPDATE Users SET full_name = %s, normalized_email = %s WHERE user_id = %s",
-                    (full_name, normalized_email, raw_id)
+                    """
+                    UPDATE Users
+                    SET full_name = %s,
+                        normalized_email = %s,
+                        username = %s,
+                        avatar_url = %s,
+                        bio = %s
+                    WHERE user_id = %s
+                    """,
+                    (full_name, normalized_email, username, avatar_url, bio, raw_id),
                 )
                 affected = cursor.rowcount
         except Exception as exc:
             if _is_duplicate_entry_error(exc):
+                if "username" in str(exc).lower():
+                    raise ConflictError(
+                        "That username is already taken.",
+                        field_errors={"username": "Choose a different username."},
+                    ) from exc
                 raise ConflictError("An account with this e-mail already exists.") from exc
             raise
 

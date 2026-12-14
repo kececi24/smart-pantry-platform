@@ -68,6 +68,10 @@ class FeedPost:
     comment_count: int = 0
     liked_by_viewer: bool = False
     cover_storage_key: str | None = None
+    bookmarked_by_viewer: bool = False
+    recipe_saved_by_viewer: bool = False
+    pantry_ready: bool | None = None
+    pantry_missing_count: int | None = None
 
     @property
     def is_verified_cook(self) -> bool:

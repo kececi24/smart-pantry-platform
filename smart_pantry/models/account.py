@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import re
 import uuid
 
 from smart_pantry.core.errors import ValidationError
@@ -14,6 +15,7 @@ VALID_ROLES = ("member", "admin")
 VALID_SORT_ORDERS = ("expiry", "title", "prep_time")
 DEFAULT_EXPIRY_ALERT_DAYS = 7
 DEFAULT_SORT_ORDER = "expiry"
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{2,40}$")
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,9 @@ class User:
     token_version: int
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    username: str | None = None
+    avatar_url: str | None = None
+    bio: str | None = None
 
 
 @dataclass(frozen=True)
@@ -55,6 +60,8 @@ class UserPreference:
     preferred_sort_order: str
     dietary_tags: tuple[DietaryTag, ...] = ()
     updated_at: datetime | None = None
+    default_mass_unit_id: int | None = None
+    default_volume_unit_id: int | None = None
 
 
 def coerce_uuid(value: uuid.UUID | bytes) -> uuid.UUID:
@@ -62,6 +69,50 @@ def coerce_uuid(value: uuid.UUID | bytes) -> uuid.UUID:
     if isinstance(value, uuid.UUID):
         return value
     return uuid_from_db(bytes(value))
+
+
+def validate_username(username: str | None) -> str | None:
+    if username is None:
+        return None
+    cleaned = username.strip()
+    if not cleaned:
+        return None
+    if not _USERNAME_RE.fullmatch(cleaned):
+        raise ValidationError(
+            "Username must be 2–40 characters using letters, numbers, '.', '_' or '-'.",
+            field_errors={"username": "Use 2–40 characters (letters, numbers, ., _, -)."},
+        )
+    return cleaned.lower()
+
+
+def validate_bio(bio: str | None) -> str | None:
+    if bio is None:
+        return None
+    cleaned = bio.strip()
+    if len(cleaned) > 300:
+        raise ValidationError(
+            "Bio must be 300 characters or fewer.",
+            field_errors={"bio": "Maximum length is 300 characters."},
+        )
+    return cleaned or None
+
+
+def validate_avatar_url(avatar_url: str | None) -> str | None:
+    if avatar_url is None:
+        return None
+    cleaned = avatar_url.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > 255 or not (
+        cleaned.startswith("https://")
+        or cleaned.startswith("http://")
+        or cleaned.startswith("/")
+    ):
+        raise ValidationError(
+            "Avatar URL must be an http(s) URL or relative path under 255 characters.",
+            field_errors={"avatar_url": "Enter a valid http(s) URL or path."},
+        )
+    return cleaned
 
 
 def validate_full_name(full_name: str) -> str:

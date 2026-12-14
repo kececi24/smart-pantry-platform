@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from typing import Callable
 import uuid
@@ -11,8 +11,11 @@ from smart_pantry.core.database import get_db, transaction
 from smart_pantry.core.errors import ConflictError, NotFoundError, ValidationError
 from smart_pantry.models.pantry import (
     ALLOWED_MEASUREMENT_TYPES,
+    Allergen,
     Ingredient,
+    IngredientAllergen,
     IngredientCommand,
+    IngredientDietaryTag,
     Unit,
     UnitCommand,
 )
@@ -37,6 +40,8 @@ class IngredientSearchPage:
     measurement_type: str
     sort: str
     categories: list[str]
+    exclude_allergen_id: int | None = None
+    dietary_tag_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -44,6 +49,14 @@ class IngredientDetail:
     ingredient: Ingredient
     compatible_units: list[Unit]
     references: IngredientReferenceCounts
+    allergens: list[IngredientAllergen] = None  # type: ignore[assignment]
+    dietary_tags: list[IngredientDietaryTag] = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.allergens is None:
+            object.__setattr__(self, "allergens", list(self.ingredient.allergens))
+        if self.dietary_tags is None:
+            object.__setattr__(self, "dietary_tags", list(self.ingredient.dietary_tags))
 
 
 class CatalogService:
@@ -87,12 +100,45 @@ class CatalogService:
     def get_unit_references(self, unit_id: int) -> UnitReferenceCounts:
         return self.unit_repo.count_references(self._conn(), unit_id)
 
+    def list_allergens(self) -> list[Allergen]:
+        if not hasattr(self.ingredient_repo, "list_allergens"):
+            return []
+        try:
+            return self.ingredient_repo.list_allergens(self._conn())
+        except Exception:
+            return []
+
+    def list_dietary_tags(self) -> list[IngredientDietaryTag]:
+        if not hasattr(self.ingredient_repo, "list_dietary_tags"):
+            return []
+        try:
+            return self.ingredient_repo.list_dietary_tags(self._conn())
+        except Exception:
+            return []
+
+    def _hydrate_ingredient_tags(self, conn, ingredient: Ingredient) -> Ingredient:
+        allergens: tuple[IngredientAllergen, ...] = ingredient.allergens
+        dietary_tags: tuple[IngredientDietaryTag, ...] = ingredient.dietary_tags
+        if hasattr(self.ingredient_repo, "list_ingredient_allergens"):
+            allergens = tuple(
+                self.ingredient_repo.list_ingredient_allergens(conn, ingredient.ingredient_id)
+            )
+        if hasattr(self.ingredient_repo, "list_ingredient_dietary_tags"):
+            dietary_tags = tuple(
+                self.ingredient_repo.list_ingredient_dietary_tags(
+                    conn, ingredient.ingredient_id
+                )
+            )
+        return replace(ingredient, allergens=allergens, dietary_tags=dietary_tags)
+
     def search_ingredients(
         self,
         *,
         query: str | None = None,
         category: str | None = None,
         measurement_type: str | None = None,
+        exclude_allergen_id: int | None = None,
+        dietary_tag_id: int | None = None,
         sort: str = "name_asc",
         page: int = 1,
         per_page: int = 25,
@@ -107,15 +153,19 @@ class CatalogService:
         safe_per_page = max(1, min(100, int(per_page)))
 
         conn = self._conn()
-        items, total = self.ingredient_repo.search(
-            conn,
-            query=cleaned_query or None,
-            category=cleaned_category or None,
-            measurement_type=cleaned_type or None,
-            sort=safe_sort,
-            page=safe_page,
-            per_page=safe_per_page,
-        )
+        search_kwargs: dict[str, object] = {
+            "query": cleaned_query or None,
+            "category": cleaned_category or None,
+            "measurement_type": cleaned_type or None,
+            "sort": safe_sort,
+            "page": safe_page,
+            "per_page": safe_per_page,
+        }
+        if exclude_allergen_id is not None:
+            search_kwargs["exclude_allergen_id"] = int(exclude_allergen_id)
+        if dietary_tag_id is not None:
+            search_kwargs["dietary_tag_id"] = int(dietary_tag_id)
+        items, total = self.ingredient_repo.search(conn, **search_kwargs)
         categories = self.ingredient_repo.list_categories(conn)
         total_pages = max(1, math.ceil(total / safe_per_page)) if total else 1
 
@@ -130,6 +180,8 @@ class CatalogService:
             measurement_type=cleaned_type,
             sort=safe_sort,
             categories=categories,
+            exclude_allergen_id=exclude_allergen_id,
+            dietary_tag_id=dietary_tag_id,
         )
 
     def get_ingredient_detail(self, ingredient_id: int) -> IngredientDetail:
@@ -137,14 +189,17 @@ class CatalogService:
         ingredient = self.ingredient_repo.get(conn, ingredient_id)
         if ingredient is None:
             raise NotFoundError("Ingredient not found.")
+        hydrated = self._hydrate_ingredient_tags(conn, ingredient)
         compatible = self.unit_repo.list_all(
-            conn, measurement_type=ingredient.measurement_type or None
+            conn, measurement_type=hydrated.measurement_type or None
         )
         references = self.ingredient_repo.count_references(conn, ingredient_id)
         return IngredientDetail(
-            ingredient=ingredient,
+            ingredient=hydrated,
             compatible_units=compatible,
             references=references,
+            allergens=list(hydrated.allergens),
+            dietary_tags=list(hydrated.dietary_tags),
         )
 
     def list_ingredients_for_selection(self) -> list[Ingredient]:
@@ -195,6 +250,8 @@ class CatalogService:
         command: IngredientCommand,
         *,
         created_by: uuid.UUID | None = None,
+        allergen_relations: list[tuple[int, str]] | None = None,
+        dietary_tag_ids: list[int] | None = None,
     ) -> Ingredient:
         with transaction(self._conn()) as conn:
             unit = self.unit_repo.get(conn, command.default_unit_id)
@@ -203,12 +260,29 @@ class CatalogService:
                     "The selected default unit does not exist.",
                     field_errors={"default_unit_id": "Choose an existing default unit."},
                 )
-            return self.ingredient_repo.create(conn, command, created_by=created_by)
+            created = self.ingredient_repo.create(conn, command, created_by=created_by)
+            if allergen_relations is not None and hasattr(
+                self.ingredient_repo, "replace_ingredient_allergens"
+            ):
+                self.ingredient_repo.replace_ingredient_allergens(
+                    conn, created.ingredient_id, allergen_relations
+                )
+            if dietary_tag_ids is not None and hasattr(
+                self.ingredient_repo, "replace_ingredient_dietary_tags"
+            ):
+                self.ingredient_repo.replace_ingredient_dietary_tags(
+                    conn, created.ingredient_id, dietary_tag_ids
+                )
+            return self._hydrate_ingredient_tags(conn, created)
 
     def update_ingredient(
         self,
         ingredient_id: int,
         command: IngredientCommand,
+        *,
+        updated_by: uuid.UUID | None = None,
+        allergen_relations: list[tuple[int, str]] | None = None,
+        dietary_tag_ids: list[int] | None = None,
     ) -> Ingredient:
         with transaction(self._conn()) as conn:
             existing = self.ingredient_repo.get(conn, ingredient_id)
@@ -230,9 +304,26 @@ class CatalogService:
                         )
                     },
                 )
-            updated = self.ingredient_repo.update(conn, ingredient_id, command)
+            if isinstance(self.ingredient_repo, IngredientRepository):
+                updated = self.ingredient_repo.update(
+                    conn, ingredient_id, command, updated_by=updated_by
+                )
+            else:
+                updated = self.ingredient_repo.update(conn, ingredient_id, command)
             assert updated is not None
-            return updated
+            if allergen_relations is not None and hasattr(
+                self.ingredient_repo, "replace_ingredient_allergens"
+            ):
+                self.ingredient_repo.replace_ingredient_allergens(
+                    conn, ingredient_id, allergen_relations
+                )
+            if dietary_tag_ids is not None and hasattr(
+                self.ingredient_repo, "replace_ingredient_dietary_tags"
+            ):
+                self.ingredient_repo.replace_ingredient_dietary_tags(
+                    conn, ingredient_id, dietary_tag_ids
+                )
+            return self._hydrate_ingredient_tags(conn, updated)
 
     def delete_ingredient(self, ingredient_id: int) -> None:
         with transaction(self._conn()) as conn:

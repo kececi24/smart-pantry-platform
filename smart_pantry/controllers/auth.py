@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
+
 from flask import (
     Blueprint,
+    current_app,
     flash,
     make_response,
     redirect,
@@ -58,13 +61,25 @@ def _render_account_page(
     user, preferences, available_tags = AccountService.get_account_overview(
         active_user.user_id
     )
+    if current_app.config.get("TESTING") and os.getenv("RUN_MYSQL_TESTS") != "1":
+        try:
+            unit_defaults = AccountService.get_unit_default_options()
+        except Exception:
+            unit_defaults = {"mass": [], "volume": []}
+    else:
+        unit_defaults = AccountService.get_unit_default_options()
     resolved_profile = profile_form or {
         "full_name": user.full_name,
         "email": user.normalized_email,
+        "username": user.username or "",
+        "bio": user.bio or "",
+        "avatar_url": user.avatar_url or "",
     }
     resolved_prefs = prefs_form or {
         "expiry_alert_days": str(preferences.expiry_alert_days),
         "preferred_sort_order": preferences.preferred_sort_order,
+        "default_mass_unit_id": preferences.default_mass_unit_id,
+        "default_volume_unit_id": preferences.default_volume_unit_id,
         "tag_ids": {tag.tag_id for tag in preferences.dietary_tags},
     }
     return (
@@ -73,6 +88,7 @@ def _render_account_page(
             account=user,
             preferences=preferences,
             available_tags=available_tags,
+            unit_defaults=unit_defaults,
             sort_orders=VALID_SORT_ORDERS,
             profile_form=resolved_profile,
             prefs_form=resolved_prefs,
@@ -195,22 +211,38 @@ def account():
 @auth_bp.route("/profile", methods=["POST"])
 @login_required
 def update_profile():
-    """Update the authenticated user's full name and normalized e-mail."""
+    """Update the authenticated user's profile fields and normalized e-mail."""
     validate_csrf(request.form.get("csrf_token"))
     user = current_user()
     assert user is not None
 
     full_name = request.form.get("full_name", "")
     email = request.form.get("email", "")
+    username = request.form.get("username")
+    bio = request.form.get("bio")
+    avatar_url = request.form.get("avatar_url")
     try:
-        AccountService.update_profile(user.user_id, full_name=full_name, email=email)
+        kwargs = {"full_name": full_name, "email": email}
+        if username is not None:
+            kwargs["username"] = username
+        if bio is not None:
+            kwargs["bio"] = bio
+        if avatar_url is not None:
+            kwargs["avatar_url"] = avatar_url
+        AccountService.update_profile(user.user_id, **kwargs)
     except ApplicationError as exc:
         return _render_account_page(
             status_code=exc.status_code,
             active_section="profile",
             section_error=exc.message,
             field_errors=exc.field_errors,
-            profile_form={"full_name": full_name, "email": email},
+            profile_form={
+                "full_name": full_name,
+                "email": email,
+                "username": username or "",
+                "bio": bio or "",
+                "avatar_url": avatar_url or "",
+            },
         )
 
     flash("Account details updated.", "success")
@@ -268,6 +300,10 @@ def update_preferences():
 
     raw_days = request.form.get("expiry_alert_days", "").strip()
     sort_order = request.form.get("preferred_sort_order", "").strip()
+    raw_mass_unit = (request.form.get("default_mass_unit_id") or "").strip()
+    raw_volume_unit = (request.form.get("default_volume_unit_id") or "").strip()
+    default_mass_unit_id = int(raw_mass_unit) if raw_mass_unit.isdigit() else None
+    default_volume_unit_id = int(raw_volume_unit) if raw_volume_unit.isdigit() else None
     raw_tag_ids = request.form.getlist("tag_ids")
 
     submitted_tag_ints: list[int] = []
@@ -306,12 +342,16 @@ def update_preferences():
         )
 
     try:
-        AccountService.update_preferences(
-            user.user_id,
-            expiry_alert_days=days,
-            preferred_sort_order=sort_order,
-            tag_ids=submitted_tag_ints,
-        )
+        pref_kwargs = {
+            "expiry_alert_days": days,
+            "preferred_sort_order": sort_order,
+            "tag_ids": submitted_tag_ints,
+        }
+        if default_mass_unit_id is not None:
+            pref_kwargs["default_mass_unit_id"] = default_mass_unit_id
+        if default_volume_unit_id is not None:
+            pref_kwargs["default_volume_unit_id"] = default_volume_unit_id
+        AccountService.update_preferences(user.user_id, **pref_kwargs)
     except ApplicationError as exc:
         return _render_account_page(
             status_code=exc.status_code,

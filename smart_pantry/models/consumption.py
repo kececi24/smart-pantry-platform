@@ -80,6 +80,8 @@ class ConsumptionEvent:
     servings_cooked: int | None
     consumed_at: datetime
     deductions: tuple[ConsumptionDeduction, ...] = ()
+    corrected_at: datetime | None = None
+    corrected_by: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)

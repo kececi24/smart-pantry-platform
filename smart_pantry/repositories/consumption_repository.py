@@ -51,6 +51,7 @@ def _deduction_from_row(row) -> ConsumptionDeduction:
 
 
 def _event_from_row(row, deductions=()) -> ConsumptionEvent:
+    corrected_by_raw = row.get("corrected_by")
     return ConsumptionEvent(
         event_id=int(row["event_id"]),
         user_id=coerce_uuid(row["user_id"]),
@@ -64,6 +65,8 @@ def _event_from_row(row, deductions=()) -> ConsumptionEvent:
         ),
         consumed_at=row["consumed_at"],
         deductions=tuple(deductions),
+        corrected_at=row.get("corrected_at"),
+        corrected_by=coerce_uuid(corrected_by_raw) if corrected_by_raw is not None else None,
     )
 
 
@@ -420,7 +423,8 @@ class ConsumptionRepository:
             cursor.execute(
                 """
                 SELECT event_id, user_id, recipe_id, event_type,
-                       servings_cooked, consumed_at, NULL AS recipe_title
+                       servings_cooked, consumed_at, corrected_at, corrected_by,
+                       NULL AS recipe_title
                 FROM ConsumptionEvents
                 WHERE event_id = %s AND user_id = %s
                 FOR UPDATE
@@ -465,14 +469,18 @@ class ConsumptionRepository:
         recipe_id: int | None,
         servings_cooked: int | None,
     ) -> None:
+        raw_user_id = uuid_to_db(user_id)
         with connection.cursor() as cursor:
             cursor.execute(
                 """
                 UPDATE ConsumptionEvents
-                SET recipe_id = %s, servings_cooked = %s
+                SET recipe_id = %s,
+                    servings_cooked = %s,
+                    corrected_at = CURRENT_TIMESTAMP(6),
+                    corrected_by = %s
                 WHERE event_id = %s AND user_id = %s
                 """,
-                (recipe_id, servings_cooked, event_id, uuid_to_db(user_id)),
+                (recipe_id, servings_cooked, raw_user_id, event_id, raw_user_id),
             )
 
     @staticmethod
@@ -506,7 +514,8 @@ class ConsumptionRepository:
             cursor.execute(
                 """
                 SELECT e.event_id, e.user_id, e.recipe_id, r.title AS recipe_title,
-                       e.event_type, e.servings_cooked, e.consumed_at
+                       e.event_type, e.servings_cooked, e.consumed_at,
+                       e.corrected_at, e.corrected_by
                 FROM ConsumptionEvents e
                 LEFT JOIN Recipes r ON r.recipe_id = e.recipe_id
                 WHERE e.event_id = %s AND e.user_id = %s
@@ -521,6 +530,45 @@ class ConsumptionRepository:
             row,
             ConsumptionRepository.event_deductions(connection, user_id, event_id),
         )
+
+    @staticmethod
+    def form_choices(connection, user_id: uuid.UUID) -> dict[str, list[dict]]:
+        """Visible recipes, ingredients, and units for consumption web forms."""
+        raw_user_id = uuid_to_db(user_id)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT recipe_id, title, base_servings
+                FROM Recipes
+                WHERE status = 'published' OR author_id = %s
+                ORDER BY title ASC, recipe_id ASC
+                LIMIT 500
+                """,
+                (raw_user_id,),
+            )
+            recipes = cursor.fetchall()
+            cursor.execute(
+                """
+                SELECT i.ingredient_id, i.name, u.measurement_type
+                FROM Ingredients i
+                JOIN Units u ON u.unit_id = i.default_unit_id
+                ORDER BY i.name ASC, i.ingredient_id ASC
+                """
+            )
+            ingredients = cursor.fetchall()
+            cursor.execute(
+                """
+                SELECT unit_id, symbol, full_name, measurement_type
+                FROM Units
+                ORDER BY measurement_type ASC, base_multiplier ASC, unit_id ASC
+                """
+            )
+            units = cursor.fetchall()
+        return {
+            "recipes": list(recipes),
+            "ingredients": list(ingredients),
+            "units": list(units),
+        }
 
     @staticmethod
     def history_for_user(
@@ -559,7 +607,8 @@ class ConsumptionRepository:
             cursor.execute(
                 f"""
                 SELECT e.event_id, e.user_id, e.recipe_id, r.title AS recipe_title,
-                       e.event_type, e.servings_cooked, e.consumed_at
+                       e.event_type, e.servings_cooked, e.consumed_at,
+                       e.corrected_at, e.corrected_by
                 FROM ConsumptionEvents e
                 LEFT JOIN Recipes r ON r.recipe_id = e.recipe_id
                 WHERE {where_sql}

@@ -82,6 +82,119 @@
           {% endif %}
         </div>
 
+        <details class="box is-shadowless mt-4" {% if form_data.get('brand') or form_data.get('barcode') or form_data.get('description') or form_data.get('calories_kcal') or selected_allergens or selected_tag_ids %}open{% endif %}>
+          <summary class="has-text-weight-semibold">Optional metadata, allergens, dietary tags &amp; nutrition</summary>
+          <div class="mt-4">
+            <div class="columns is-multiline">
+              <div class="column is-6">
+                <div class="field">
+                  <label class="label is-small" for="ingredient-brand">Brand</label>
+                  <input id="ingredient-brand" class="input" type="text" name="brand" maxlength="120" value="{{ form_data.get('brand', '') }}">
+                  {% if field_errors.get('brand') %}<p class="help is-danger">{{ field_errors.get('brand') }}</p>{% endif %}
+                </div>
+              </div>
+              <div class="column is-6">
+                <div class="field">
+                  <label class="label is-small" for="ingredient-barcode">Barcode (EAN / UPC)</label>
+                  <input id="ingredient-barcode" class="input {% if field_errors.get('barcode') %}is-danger{% endif %}" type="text" name="barcode" maxlength="64" value="{{ form_data.get('barcode', '') }}">
+                  {% if field_errors.get('barcode') %}<p class="help is-danger">{{ field_errors.get('barcode') }}</p>{% endif %}
+                </div>
+              </div>
+              <div class="column is-4">
+                <div class="field">
+                  <label class="label is-small" for="ingredient-storage-type">Typical storage zone</label>
+                  <div class="select is-fullwidth">
+                    <select id="ingredient-storage-type" name="default_storage_type">
+                      <option value="">Unspecified</option>
+                      {% for stype in storage_types or ['pantry', 'fridge', 'freezer', 'counter'] %}
+                        <option value="{{ stype }}" {% if form_data.get('default_storage_type') == stype %}selected{% endif %}>{{ stype|capitalize }}</option>
+                      {% endfor %}
+                    </select>
+                  </div>
+                </div>
+              </div>
+              <div class="column is-4">
+                <div class="field">
+                  <label class="label is-small" for="ingredient-shelf-life">Default shelf life (days)</label>
+                  <input id="ingredient-shelf-life" class="input" type="number" min="1" max="65535" name="default_shelf_life_days" value="{{ form_data.get('default_shelf_life_days', '') }}">
+                  {% if field_errors.get('default_shelf_life_days') %}<p class="help is-danger">{{ field_errors.get('default_shelf_life_days') }}</p>{% endif %}
+                </div>
+              </div>
+              <div class="column is-4 is-flex is-align-items-flex-end">
+                <label class="checkbox mb-2">
+                  <input type="checkbox" name="is_perishable" value="1" {% if form_data.get('is_perishable') %}checked{% endif %}>
+                  Perishable ingredient
+                </label>
+              </div>
+            </div>
+
+            <div class="field">
+              <label class="label is-small" for="ingredient-description">Description</label>
+              <textarea id="ingredient-description" class="textarea" rows="2" name="description" maxlength="2000">{{ form_data.get('description', '') }}</textarea>
+            </div>
+
+            <div class="columns is-multiline">
+              <div class="column is-6-mobile is-3-tablet">
+                <label class="label is-small" for="ingredient-kcal">Calories (kcal)</label>
+                <input id="ingredient-kcal" class="input" type="number" step="0.01" min="0" name="calories_kcal" value="{{ form_data.get('calories_kcal', '') }}">
+              </div>
+              <div class="column is-6-mobile is-2-tablet">
+                <label class="label is-small" for="ingredient-protein">Protein (g)</label>
+                <input id="ingredient-protein" class="input" type="number" step="0.01" min="0" name="protein_g" value="{{ form_data.get('protein_g', '') }}">
+              </div>
+              <div class="column is-6-mobile is-2-tablet">
+                <label class="label is-small" for="ingredient-carbs">Carbs (g)</label>
+                <input id="ingredient-carbs" class="input" type="number" step="0.01" min="0" name="carbohydrate_g" value="{{ form_data.get('carbohydrate_g', '') }}">
+              </div>
+              <div class="column is-6-mobile is-2-tablet">
+                <label class="label is-small" for="ingredient-fat">Fat (g)</label>
+                <input id="ingredient-fat" class="input" type="number" step="0.01" min="0" name="fat_g" value="{{ form_data.get('fat_g', '') }}">
+              </div>
+              <div class="column is-12-mobile is-3-tablet">
+                <label class="label is-small" for="ingredient-basis">Nutrition basis qty</label>
+                <input id="ingredient-basis" class="input" type="number" step="0.01" min="0" name="nutrition_basis_quantity" value="{{ form_data.get('nutrition_basis_quantity', '') }}" placeholder="e.g. 100">
+              </div>
+            </div>
+
+            {% if allergens %}
+              <div class="field mt-3">
+                <label class="label is-small">Allergens (1NF)</label>
+                <div class="columns is-multiline is-mobile">
+                  {% for allergen in allergens %}
+                    {% set aid = allergen.allergen_id %}
+                    <div class="column is-6-mobile is-4-tablet">
+                      <label class="checkbox mr-2">
+                        <input type="checkbox" name="allergen_ids" value="{{ aid }}" {% if aid in selected_allergens %}checked{% endif %}>
+                        {{ allergen.name }}
+                      </label>
+                      <div class="select is-small mt-1">
+                        <select name="allergen_relation_{{ aid }}" aria-label="{{ allergen.name }} relation">
+                          <option value="contains" {% if selected_allergens.get(aid, 'contains') == 'contains' %}selected{% endif %}>Contains</option>
+                          <option value="may_contain" {% if selected_allergens.get(aid) == 'may_contain' %}selected{% endif %}>May contain</option>
+                        </select>
+                      </div>
+                    </div>
+                  {% endfor %}
+                </div>
+              </div>
+            {% endif %}
+
+            {% if dietary_tags %}
+              <div class="field mt-3">
+                <label class="label is-small">Suitable dietary profiles</label>
+                <div class="checkboxes">
+                  {% for tag in dietary_tags %}
+                    <label class="checkbox mr-3">
+                      <input type="checkbox" name="dietary_tag_ids" value="{{ tag.tag_id }}" {% if tag.tag_id in selected_tag_ids %}checked{% endif %}>
+                      {{ tag.name }}
+                    </label>
+                  {% endfor %}
+                </div>
+              </div>
+            {% endif %}
+          </div>
+        </details>
+
         <div class="buttons mt-5">
           <button class="button is-success" type="submit">{% if mode == 'edit' %}Save changes{% else %}Create ingredient{% endif %}</button>
           <a class="button is-light" href="{% if mode == 'edit' %}{{ url_for('ingredients.detail', ingredient_id=ingredient.ingredient_id) }}{% else %}{{ url_for('ingredients.index') }}{% endif %}">Cancel</a>

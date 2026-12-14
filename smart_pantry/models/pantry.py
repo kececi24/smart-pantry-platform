@@ -16,8 +16,13 @@ from smart_pantry.core.errors import ValidationError
 
 
 ALLOWED_MEASUREMENT_TYPES: tuple[str, ...] = ("mass", "volume", "count")
+ALLOWED_STORAGE_LOCATION_TYPES: tuple[str, ...] = ("pantry", "fridge", "freezer", "counter")
+ALLOWED_ACQUISITION_TYPES: tuple[str, ...] = ("purchased", "leftover", "gift", "homemade", "split")
+ALLOWED_CONDITION_STATES: tuple[str, ...] = ("unopened", "opened", "frozen", "cooked")
+ALLOWED_ALLERGEN_RELATIONS: tuple[str, ...] = ("contains", "may_contain")
 QUANTITY_QUANTUM = Decimal("0.000001")
 MAX_QUANTITY = Decimal("99999999.999999")
+MAX_DECIMAL_10_2 = Decimal("99999999.99")
 MAX_MULTIPLIER = Decimal("999999.999999")
 DEFAULT_EXPIRY_ALERT_DAYS = 7
 
@@ -26,6 +31,9 @@ UNIT_FULL_NAME_MAX_LEN = 60
 INGREDIENT_NAME_MAX_LEN = 120
 INGREDIENT_CATEGORY_MAX_LEN = 60
 STORAGE_LOCATION_MAX_LEN = 60
+BRAND_MAX_LEN = 120
+CODE_MAX_LEN = 64
+NOTES_MAX_LEN = 2000
 
 LOT_STATUSES: tuple[str, ...] = ("available", "expiring", "expired", "depleted")
 
@@ -48,6 +56,101 @@ def _clean_text(value: object, *, field_name: str, label: str, max_length: int) 
             field_errors={field_name: f"{label} must be at most {max_length} characters."},
         )
     return text
+
+
+def _clean_optional_text(
+    value: object,
+    *,
+    field_name: str,
+    label: str,
+    max_length: int,
+) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if len(text) > max_length:
+        raise ValidationError(
+            f"{label} must be at most {max_length} characters.",
+            field_errors={field_name: f"{label} must be at most {max_length} characters."},
+        )
+    return text
+
+
+def _parse_optional_positive_int(
+    value: object,
+    *,
+    field_name: str,
+    label: str,
+    max_value: int | None = None,
+) -> int | None:
+    if value is None or isinstance(value, bool):
+        if isinstance(value, bool):
+            raise ValidationError(
+                f"{label} must be a positive integer.",
+                field_errors={field_name: f"Enter a positive whole number for {label.lower()}."},
+            )
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    parsed = parse_positive_int(raw, field_name=field_name, label=label)
+    if max_value is not None and parsed > max_value:
+        raise ValidationError(
+            f"{label} must be at most {max_value}.",
+            field_errors={field_name: f"{label} must be at most {max_value}."},
+        )
+    return parsed
+
+
+def _parse_optional_nonneg_decimal(
+    value: object,
+    *,
+    field_name: str,
+    label: str,
+    max_value: Decimal = MAX_DECIMAL_10_2,
+) -> Decimal | None:
+    if value is None:
+        return None
+    if isinstance(value, str) and not value.strip():
+        return None
+    return parse_decimal(
+        value,
+        field_name=field_name,
+        label=label,
+        allow_zero=True,
+        max_value=max_value,
+    )
+
+
+def _parse_optional_enum(
+    value: object,
+    *,
+    field_name: str,
+    label: str,
+    allowed: tuple[str, ...],
+    default: str | None = None,
+) -> str | None:
+    if value is None:
+        return default
+    raw = str(value).strip().lower()
+    if not raw:
+        return default
+    if raw not in allowed:
+        raise ValidationError(
+            f"Unsupported {label.lower()}.",
+            field_errors={field_name: f"Choose a valid {label.lower()}."},
+        )
+    return raw
+
+
+def _parse_bool_flag(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def parse_positive_int(value: object, *, field_name: str, label: str) -> int:
@@ -202,6 +305,50 @@ class Unit:
 
 
 @dataclass(frozen=True)
+class Allergen:
+    allergen_id: int
+    name: str
+    slug: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "allergen_id": self.allergen_id,
+            "name": self.name,
+            "slug": self.slug,
+        }
+
+
+@dataclass(frozen=True)
+class IngredientAllergen:
+    allergen_id: int
+    name: str
+    slug: str
+    relation_type: str = "contains"
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "allergen_id": self.allergen_id,
+            "name": self.name,
+            "slug": self.slug,
+            "relation_type": self.relation_type,
+        }
+
+
+@dataclass(frozen=True)
+class IngredientDietaryTag:
+    tag_id: int
+    name: str
+    slug: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "tag_id": self.tag_id,
+            "name": self.name,
+            "slug": self.slug,
+        }
+
+
+@dataclass(frozen=True)
 class Ingredient:
     ingredient_id: int
     name: str
@@ -212,6 +359,21 @@ class Ingredient:
     default_unit_name: str = ""
     measurement_type: str = ""
     base_multiplier: Decimal | None = None
+    description: str | None = None
+    barcode: str | None = None
+    brand: str | None = None
+    default_storage_type: str | None = None
+    default_shelf_life_days: int | None = None
+    is_perishable: bool = False
+    is_verified: bool = False
+    status: str = "active"
+    calories_kcal: Decimal | None = None
+    protein_g: Decimal | None = None
+    carbohydrate_g: Decimal | None = None
+    fat_g: Decimal | None = None
+    nutrition_basis_quantity: Decimal | None = None
+    allergens: tuple[IngredientAllergen, ...] = ()
+    dietary_tags: tuple[IngredientDietaryTag, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -223,6 +385,27 @@ class Ingredient:
             "default_unit_name": self.default_unit_name,
             "measurement_type": self.measurement_type,
             "created_by": str(self.created_by) if self.created_by else None,
+            "description": self.description,
+            "barcode": self.barcode,
+            "brand": self.brand,
+            "default_storage_type": self.default_storage_type,
+            "default_shelf_life_days": self.default_shelf_life_days,
+            "is_perishable": self.is_perishable,
+            "is_verified": self.is_verified,
+            "status": self.status,
+            "calories_kcal": format_quantity(self.calories_kcal) if self.calories_kcal is not None else None,
+            "protein_g": format_quantity(self.protein_g) if self.protein_g is not None else None,
+            "carbohydrate_g": (
+                format_quantity(self.carbohydrate_g) if self.carbohydrate_g is not None else None
+            ),
+            "fat_g": format_quantity(self.fat_g) if self.fat_g is not None else None,
+            "nutrition_basis_quantity": (
+                format_quantity(self.nutrition_basis_quantity)
+                if self.nutrition_basis_quantity is not None
+                else None
+            ),
+            "allergens": [item.to_dict() for item in self.allergens],
+            "dietary_tags": [item.to_dict() for item in self.dietary_tags],
         }
 
 
@@ -249,6 +432,20 @@ class PantryLot:
     status: str = "available"
     consumption_ref_count: int = 0
     purchase_ref_count: int = 0
+    parent_pantry_item_id: int | None = None
+    source_recipe_id: int | None = None
+    lot_code: str | None = None
+    barcode: str | None = None
+    brand: str | None = None
+    fill_ratio: Decimal | None = None
+    storage_location_type: str | None = None
+    purchase_date: date | None = None
+    acquisition_type: str = "purchased"
+    condition_state: str = "unopened"
+    unit_cost: Decimal | None = None
+    currency: str | None = None
+    purchased_from: str | None = None
+    notes: str | None = None
 
     @property
     def is_referenced(self) -> bool:
@@ -257,6 +454,16 @@ class PantryLot:
     @property
     def can_delete(self) -> bool:
         return self.remaining_quantity == Decimal("0") and not self.is_referenced
+
+    @property
+    def effective_fill_ratio(self) -> Decimal:
+        if self.fill_ratio is not None:
+            return self.fill_ratio
+        if self.initial_quantity > Decimal("0"):
+            return (self.remaining_quantity / self.initial_quantity).quantize(
+                QUANTITY_QUANTUM, rounding=ROUND_HALF_UP
+            )
+        return Decimal("0")
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -269,10 +476,26 @@ class PantryLot:
             "measurement_type": self.measurement_type,
             "initial_quantity": format_quantity(self.initial_quantity),
             "remaining_quantity": format_quantity(self.remaining_quantity),
+            "fill_ratio": format_quantity(self.effective_fill_ratio),
             "storage_location": self.storage_location,
+            "storage_location_type": self.storage_location_type,
             "expiration_date": (
                 self.expiration_date.isoformat() if self.expiration_date else None
             ),
+            "purchase_date": (
+                self.purchase_date.isoformat() if self.purchase_date else None
+            ),
+            "parent_pantry_item_id": self.parent_pantry_item_id,
+            "source_recipe_id": self.source_recipe_id,
+            "lot_code": self.lot_code,
+            "barcode": self.barcode,
+            "brand": self.brand,
+            "acquisition_type": self.acquisition_type,
+            "condition_state": self.condition_state,
+            "unit_cost": format_quantity(self.unit_cost) if self.unit_cost is not None else None,
+            "currency": self.currency,
+            "purchased_from": self.purchased_from,
+            "notes": self.notes,
             "status": self.status,
             "is_referenced": self.is_referenced,
             "can_delete": self.can_delete,
@@ -352,6 +575,17 @@ class IngredientCommand:
     name: str
     category: str
     default_unit_id: int
+    description: str | None = None
+    barcode: str | None = None
+    brand: str | None = None
+    default_storage_type: str | None = None
+    default_shelf_life_days: int | None = None
+    is_perishable: bool = False
+    calories_kcal: Decimal | None = None
+    protein_g: Decimal | None = None
+    carbohydrate_g: Decimal | None = None
+    fat_g: Decimal | None = None
+    nutrition_basis_quantity: Decimal | None = None
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, object]) -> "IngredientCommand":
@@ -359,6 +593,17 @@ class IngredientCommand:
         name = ""
         category = ""
         default_unit_id = 0
+        description: str | None = None
+        barcode: str | None = None
+        brand: str | None = None
+        default_storage_type: str | None = None
+        default_shelf_life_days: int | None = None
+        is_perishable = _parse_bool_flag(data.get("is_perishable"))
+        calories_kcal: Decimal | None = None
+        protein_g: Decimal | None = None
+        carbohydrate_g: Decimal | None = None
+        fat_g: Decimal | None = None
+        nutrition_basis_quantity: Decimal | None = None
 
         try:
             name = _clean_text(
@@ -389,6 +634,69 @@ class IngredientCommand:
         except ValidationError as exc:
             field_errors.update(exc.field_errors)
 
+        for attr, field_name, label, max_len in (
+            ("description", "description", "Description", NOTES_MAX_LEN),
+            ("barcode", "barcode", "Barcode", CODE_MAX_LEN),
+            ("brand", "brand", "Brand", BRAND_MAX_LEN),
+        ):
+            try:
+                val = _clean_optional_text(
+                    data.get(field_name),
+                    field_name=field_name,
+                    label=label,
+                    max_length=max_len,
+                )
+                if attr == "description":
+                    description = val
+                elif attr == "barcode":
+                    barcode = val
+                else:
+                    brand = val
+            except ValidationError as exc:
+                field_errors.update(exc.field_errors)
+
+        try:
+            default_storage_type = _parse_optional_enum(
+                data.get("default_storage_type"),
+                field_name="default_storage_type",
+                label="Default storage type",
+                allowed=ALLOWED_STORAGE_LOCATION_TYPES,
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        try:
+            default_shelf_life_days = _parse_optional_positive_int(
+                data.get("default_shelf_life_days"),
+                field_name="default_shelf_life_days",
+                label="Shelf life (days)",
+                max_value=65_535,
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        nutrition_values: dict[str, Decimal | None] = {}
+        for field_name, label in (
+            ("calories_kcal", "Calories (kcal)"),
+            ("protein_g", "Protein (g)"),
+            ("carbohydrate_g", "Carbohydrates (g)"),
+            ("fat_g", "Fat (g)"),
+            ("nutrition_basis_quantity", "Nutrition basis quantity"),
+        ):
+            try:
+                nutrition_values[field_name] = _parse_optional_nonneg_decimal(
+                    data.get(field_name),
+                    field_name=field_name,
+                    label=label,
+                )
+            except ValidationError as exc:
+                field_errors.update(exc.field_errors)
+        calories_kcal = nutrition_values.get("calories_kcal")
+        protein_g = nutrition_values.get("protein_g")
+        carbohydrate_g = nutrition_values.get("carbohydrate_g")
+        fat_g = nutrition_values.get("fat_g")
+        nutrition_basis_quantity = nutrition_values.get("nutrition_basis_quantity")
+
         if field_errors:
             raise ValidationError(
                 "Please correct the highlighted ingredient fields.",
@@ -399,6 +707,17 @@ class IngredientCommand:
             name=name,
             category=category,
             default_unit_id=default_unit_id,
+            description=description,
+            barcode=barcode,
+            brand=brand,
+            default_storage_type=default_storage_type,
+            default_shelf_life_days=default_shelf_life_days,
+            is_perishable=is_perishable,
+            calories_kcal=calories_kcal,
+            protein_g=protein_g,
+            carbohydrate_g=carbohydrate_g,
+            fat_g=fat_g,
+            nutrition_basis_quantity=nutrition_basis_quantity,
         )
 
 
@@ -410,6 +729,18 @@ class PantryLotCommand:
     remaining_quantity: Decimal
     storage_location: str
     expiration_date: date | None
+    lot_code: str | None = None
+    barcode: str | None = None
+    brand: str | None = None
+    storage_location_type: str | None = None
+    purchase_date: date | None = None
+    acquisition_type: str = "purchased"
+    condition_state: str = "unopened"
+    unit_cost: Decimal | None = None
+    currency: str | None = None
+    purchased_from: str | None = None
+    notes: str | None = None
+    source_recipe_id: int | None = None
 
     @classmethod
     def from_mapping(
@@ -425,6 +756,18 @@ class PantryLotCommand:
         remaining_quantity = Decimal("0")
         storage_location = ""
         expiration_date: date | None = None
+        lot_code: str | None = None
+        barcode: str | None = None
+        brand: str | None = None
+        storage_location_type: str | None = None
+        purchase_date: date | None = None
+        acquisition_type = "purchased"
+        condition_state = "unopened"
+        unit_cost: Decimal | None = None
+        currency: str | None = None
+        purchased_from: str | None = None
+        notes: str | None = None
+        source_recipe_id: int | None = None
 
         try:
             ingredient_id = parse_positive_int(
@@ -498,6 +841,131 @@ class PantryLotCommand:
         except ValidationError as exc:
             field_errors.update(exc.field_errors)
 
+        try:
+            lot_code = _clean_optional_text(
+                data.get("lot_code"),
+                field_name="lot_code",
+                label="Lot code",
+                max_length=CODE_MAX_LEN,
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        try:
+            barcode = _clean_optional_text(
+                data.get("barcode"),
+                field_name="barcode",
+                label="Barcode",
+                max_length=CODE_MAX_LEN,
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        try:
+            brand = _clean_optional_text(
+                data.get("brand"),
+                field_name="brand",
+                label="Brand",
+                max_length=BRAND_MAX_LEN,
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        try:
+            storage_location_type = _parse_optional_enum(
+                data.get("storage_location_type"),
+                field_name="storage_location_type",
+                label="Storage zone",
+                allowed=ALLOWED_STORAGE_LOCATION_TYPES,
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        try:
+            purchase_date = parse_optional_date(
+                data.get("purchase_date"),
+                field_name="purchase_date",
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        try:
+            acquisition_type = (
+                _parse_optional_enum(
+                    data.get("acquisition_type"),
+                    field_name="acquisition_type",
+                    label="Acquisition type",
+                    allowed=ALLOWED_ACQUISITION_TYPES,
+                    default="purchased",
+                )
+                or "purchased"
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        try:
+            condition_state = (
+                _parse_optional_enum(
+                    data.get("condition_state"),
+                    field_name="condition_state",
+                    label="Condition state",
+                    allowed=ALLOWED_CONDITION_STATES,
+                    default="unopened",
+                )
+                or "unopened"
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        try:
+            unit_cost = _parse_optional_nonneg_decimal(
+                data.get("unit_cost"),
+                field_name="unit_cost",
+                label="Unit cost",
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        raw_currency = _clean_optional_text(
+            data.get("currency"),
+            field_name="currency",
+            label="Currency",
+            max_length=3,
+        )
+        if raw_currency is not None:
+            currency = raw_currency.upper()
+            if len(currency) != 3 or not currency.isalpha():
+                field_errors["currency"] = "Use a 3-letter currency code such as USD or TRY."
+
+        try:
+            purchased_from = _clean_optional_text(
+                data.get("purchased_from"),
+                field_name="purchased_from",
+                label="Purchased from",
+                max_length=BRAND_MAX_LEN,
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        try:
+            notes = _clean_optional_text(
+                data.get("notes"),
+                field_name="notes",
+                label="Notes",
+                max_length=NOTES_MAX_LEN,
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        try:
+            source_recipe_id = _parse_optional_positive_int(
+                data.get("source_recipe_id"),
+                field_name="source_recipe_id",
+                label="Source recipe",
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
         if field_errors:
             raise ValidationError(
                 "Please correct the highlighted pantry lot fields.",
@@ -511,6 +979,117 @@ class PantryLotCommand:
             remaining_quantity=remaining_quantity,
             storage_location=storage_location,
             expiration_date=expiration_date,
+            lot_code=lot_code,
+            barcode=barcode,
+            brand=brand,
+            storage_location_type=storage_location_type,
+            purchase_date=purchase_date,
+            acquisition_type=acquisition_type,
+            condition_state=condition_state,
+            unit_cost=unit_cost,
+            currency=currency,
+            purchased_from=purchased_from,
+            notes=notes,
+            source_recipe_id=source_recipe_id,
+        )
+
+
+@dataclass(frozen=True)
+class SplitLotCommand:
+    quantity: Decimal
+    storage_location: str
+    storage_location_type: str | None = None
+    condition_state: str = "opened"
+    lot_code: str | None = None
+    notes: str | None = None
+
+    @classmethod
+    def from_mapping(cls, data: Mapping[str, object]) -> "SplitLotCommand":
+        field_errors: dict[str, str] = {}
+        quantity = Decimal("0")
+        storage_location = ""
+        storage_location_type: str | None = None
+        condition_state = "opened"
+        lot_code: str | None = None
+        notes: str | None = None
+
+        try:
+            quantity = parse_decimal(
+                data.get("quantity"),
+                field_name="quantity",
+                label="Split quantity",
+                allow_zero=False,
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        try:
+            storage_location = _clean_text(
+                data.get("storage_location"),
+                field_name="storage_location",
+                label="Destination storage location",
+                max_length=STORAGE_LOCATION_MAX_LEN,
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        try:
+            storage_location_type = _parse_optional_enum(
+                data.get("storage_location_type"),
+                field_name="storage_location_type",
+                label="Storage zone",
+                allowed=ALLOWED_STORAGE_LOCATION_TYPES,
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        try:
+            condition_state = (
+                _parse_optional_enum(
+                    data.get("condition_state"),
+                    field_name="condition_state",
+                    label="Condition state",
+                    allowed=ALLOWED_CONDITION_STATES,
+                    default="opened",
+                )
+                or "opened"
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        try:
+            lot_code = _clean_optional_text(
+                data.get("lot_code"),
+                field_name="lot_code",
+                label="Lot code",
+                max_length=CODE_MAX_LEN,
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        try:
+            notes = _clean_optional_text(
+                data.get("notes"),
+                field_name="notes",
+                label="Notes",
+                max_length=NOTES_MAX_LEN,
+            )
+        except ValidationError as exc:
+            field_errors.update(exc.field_errors)
+
+        if field_errors:
+            raise ValidationError(
+                "Please correct the highlighted split-lot fields.",
+                field_errors=field_errors,
+            )
+
+        return cls(
+            quantity=quantity,
+            storage_location=storage_location,
+            storage_location_type=storage_location_type,
+            condition_state=condition_state,
+            lot_code=lot_code,
+            notes=notes,
         )
 
 

@@ -47,6 +47,20 @@
         </div>
       </fieldset>
 
+      {% if available_allergens %}
+      <fieldset class="field mb-3">
+        <legend class="label is-small">Exclude allergens</legend>
+        <div class="field is-grouped is-grouped-multiline">
+          {% for alg in available_allergens %}
+            <label class="checkbox">
+              <input type="checkbox" name="exclude_allergen_ids" value="{{ alg.allergen_id }}" {% if alg.allergen_id in search_values.exclude_allergen_ids %}checked{% endif %}>
+              {{ alg.name }}
+            </label>
+          {% endfor %}
+        </div>
+      </fieldset>
+      {% endif %}
+
       <div class="field mb-3">
         <label class="checkbox">
           <input type="checkbox" name="match" value="1" {% if match_mode %}checked{% endif %}>
@@ -54,7 +68,21 @@
         </label>
       </div>
       {% if match_mode %}
-        <div class="field mb-3">
+        {% if available_allergens %}
+      <fieldset class="field mb-3">
+        <legend class="label is-small">Exclude allergens</legend>
+        <div class="field is-grouped is-grouped-multiline">
+          {% for alg in available_allergens %}
+            <label class="checkbox">
+              <input type="checkbox" name="exclude_allergen_ids" value="{{ alg.allergen_id }}" {% if alg.allergen_id in search_values.exclude_allergen_ids %}checked{% endif %}>
+              {{ alg.name }}
+            </label>
+          {% endfor %}
+        </div>
+      </fieldset>
+      {% endif %}
+
+      <div class="field mb-3">
           <label class="label" for="recipe-match-servings">Servings to match</label>
           <input class="input" id="recipe-match-servings" name="servings" type="number" min="1" value="{{ search_values.servings }}">
         </div>
@@ -65,8 +93,9 @@
     </form>
 
     {% if current_user() %}
-      <p class="mb-4">
+      <p class="mb-4 buttons">
         <a class="button is-light" href="{{ url_for('recipes.mine') }}">My recipes</a>
+        <a class="button is-light" href="{{ url_for('recipes.saved') }}">Saved recipes</a>
         <a class="button button-primary" href="{{ url_for('recipes.new') }}">Create a recipe</a>
       </p>
     {% endif %}
@@ -110,7 +139,7 @@
 
       {% if total_pages > 1 %}
         <nav class="pagination is-centered" aria-label="Recipe pages">
-          {% set base = url_for('recipes.index', q=search_values.q, prep_time=search_values.prep_time, sort=search_values.sort, tag_ids=search_values.tag_ids, match='1' if match_mode else None, servings=search_values.servings if match_mode else None) %}
+          {% set base = url_for('recipes.index', q=search_values.q, prep_time=search_values.prep_time, sort=search_values.sort, tag_ids=search_values.tag_ids, exclude_allergen_ids=search_values.exclude_allergen_ids, match='1' if match_mode else None, servings=search_values.servings if match_mode else None) %}
           {% if page > 1 %}
             <a class="pagination-previous" href="{{ base }}&page={{ page - 1 }}">Previous</a>
           {% endif %}

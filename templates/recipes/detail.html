@@ -36,15 +36,34 @@
         <span class="tag is-info is-light">{{ tag.name }}</span>
       {% endfor %}
       {% if recipe.prep_time_in_minutes %}
-        <span class="tag">{{ recipe.prep_time_in_minutes }} min</span>
+        <span class="tag">Prep {{ recipe.prep_time_in_minutes }} min</span>
+      {% endif %}
+      {% if recipe.cook_time_in_minutes %}
+        <span class="tag">Cook {{ recipe.cook_time_in_minutes }} min</span>
       {% endif %}
       <span class="tag">{{ recipe.base_servings }} base servings</span>
+      {% if parent_recipe %}
+        <a class="tag is-link is-light" href="{{ url_for('recipes.detail', recipe_id=parent_recipe.recipe_id) }}">Remixed from {{ parent_recipe.title }}</a>
+      {% endif %}
     </div>
 
-    {% if can_edit %}
-      <p class="mb-5">
-        <a class="button is-light" href="{{ url_for('recipes.edit', recipe_id=recipe.recipe_id) }}">Edit recipe</a>
-      </p>
+    {% if current_user() %}
+      <div class="buttons mb-5">
+        {% if can_edit %}
+          <a class="button is-light" href="{{ url_for('recipes.edit', recipe_id=recipe.recipe_id) }}">Edit recipe</a>
+        {% endif %}
+        <form method="post" action="{{ url_for('recipes.toggle_save', recipe_id=recipe.recipe_id) }}">
+          {{ csrf_field() }}
+          <input type="hidden" name="saved" value="{{ 0 if is_saved else 1 }}">
+          <button class="button {{ 'is-link' if is_saved else 'is-light' }}" type="submit">
+            {{ '★ Saved' if is_saved else '☆ Save recipe' }}
+          </button>
+        </form>
+        <form method="post" action="{{ url_for('recipes.remix', recipe_id=recipe.recipe_id) }}">
+          {{ csrf_field() }}
+          <button class="button is-light" type="submit">Remix recipe</button>
+        </form>
+      </div>
     {% endif %}
 
     <div class="columns is-variable is-6">
@@ -115,6 +134,17 @@
               <p class="help is-danger mt-2">
                 Uses soon-expiring stock on {{ pantry_match.expiring_line_count }} line{{ '' if pantry_match.expiring_line_count == 1 else 's' }}.
               </p>
+            {% endif %}
+            {% if scaled_lines %}
+              <form class="mt-3" method="post" action="{{ url_for('consumption.record_cooking') }}">
+                {{ csrf_field() }}
+                <input type="hidden" name="recipe_id" value="{{ recipe.recipe_id }}">
+                <input type="hidden" name="servings" value="{{ servings }}">
+                <input type="hidden" name="next" value="recipe">
+                <button class="button is-success is-small is-fullwidth" type="submit">
+                  Cook for {{ servings }} servings (deduct FIFO stock)
+                </button>
+              </form>
             {% endif %}
           </div>
         {% endif %}

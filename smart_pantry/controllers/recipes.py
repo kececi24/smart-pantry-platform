@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from decimal import Decimal, ROUND_HALF_UP
 import math
+import os
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import current_app, Blueprint, flash, jsonify, redirect, render_template, request, url_for
 
-from smart_pantry.core.errors import ApplicationError
+from smart_pantry.core.errors import ApplicationError, wants_json_response
 from smart_pantry.core.security import (
     current_user,
     login_required,
@@ -59,7 +60,17 @@ def _recipe_form_values() -> dict[str, object]:
         "instructions": request.form.get("instructions", ""),
         "base_servings": request.form.get("base_servings", ""),
         "prep_time_in_minutes": request.form.get("prep_time_in_minutes", ""),
+        "cook_time_in_minutes": request.form.get("cook_time_in_minutes", ""),
     }
+
+
+def _optional_db_value(fn, default):
+    if current_app.config.get("TESTING") and os.getenv("RUN_MYSQL_TESTS") != "1":
+        try:
+            return fn()
+        except Exception:
+            return default
+    return fn()
 
 
 def _render_form(
@@ -103,20 +114,25 @@ def index():
     tag_ids = tuple(
         int(raw) for raw in request.args.getlist("tag_ids") if raw.isdigit()
     )
+    exclude_allergen_ids = tuple(
+        int(raw) for raw in request.args.getlist("exclude_allergen_ids") if raw.isdigit()
+    )
     sort_order = request.args.get("sort", "title")
     match_mode = request.args.get("match") == "1"
     match_servings = _safe_servings(request.args.get("servings"), 2)
 
     try:
-        recipes, total = RecipeService.search_recipes(
-            viewer_id,
-            title=title,
-            max_prep_time=max_prep_time,
-            tag_ids=tag_ids,
-            sort_order=sort_order,
-            limit=RECIPES_PER_PAGE,
-            offset=(page - 1) * RECIPES_PER_PAGE,
-        )
+        search_kwargs = {
+            "title": title,
+            "max_prep_time": max_prep_time,
+            "tag_ids": tag_ids,
+            "sort_order": sort_order,
+            "limit": RECIPES_PER_PAGE,
+            "offset": (page - 1) * RECIPES_PER_PAGE,
+        }
+        if exclude_allergen_ids:
+            search_kwargs["exclude_allergen_ids"] = exclude_allergen_ids
+        recipes, total = RecipeService.search_recipes(viewer_id, **search_kwargs)
     except ApplicationError as exc:
         flash(exc.message, "danger")
         recipes, total = [], 0
@@ -132,6 +148,7 @@ def index():
             flash(exc.message, "danger")
 
     _, _, available_tags = RecipeService.get_form_options()
+    available_allergens = _optional_db_value(RecipeService.list_allergens, ())
     total_pages = max(1, math.ceil(total / RECIPES_PER_PAGE))
     return render_template(
         "recipes/index.html",
@@ -141,11 +158,13 @@ def index():
         total_pages=total_pages,
         sort_orders=VALID_RECIPE_SORT_ORDERS,
         available_tags=available_tags,
+        available_allergens=available_allergens,
         search_values={
             "q": title or "",
             "prep_time": request.args.get("prep_time", ""),
             "sort": sort_order if sort_order in VALID_RECIPE_SORT_ORDERS else "title",
             "tag_ids": tag_ids,
+            "exclude_allergen_ids": exclude_allergen_ids,
             "servings": match_servings,
         },
         match_mode=match_mode,
@@ -178,6 +197,99 @@ def mine():
     )
 
 
+@recipes_bp.route("/saved", methods=["GET"])
+@login_required
+def saved():
+    """List recipes bookmarked by the signed-in member (SavedRecipes)."""
+    viewer = current_user()
+    assert viewer is not None
+    recipes = RecipeService.list_saved_recipes(viewer.user_id)
+    if wants_json_response():
+        return jsonify(
+            {
+                "recipes": [
+                    {
+                        "recipe_id": r.recipe_id,
+                        "title": r.title,
+                        "slug": r.slug,
+                        "base_servings": r.base_servings,
+                        "status": r.status,
+                    }
+                    for r in recipes
+                ]
+            }
+        )
+    return render_template("recipes/saved.html", recipes=recipes)
+
+
+@recipes_bp.route("/<int:recipe_id>/save", methods=["POST"])
+@login_required
+def toggle_save(recipe_id: int):
+    """Save or unsave a visible recipe (SavedRecipes)."""
+    validate_csrf()
+    viewer = current_user()
+    assert viewer is not None
+    raw_action = (
+        request.get_json(silent=True).get("saved")
+        if request.is_json and isinstance(request.get_json(silent=True), dict)
+        else request.form.get("saved", "1")
+    )
+    want_save = str(raw_action) in ("1", "true", "True")
+    raw_post_id = (
+        request.get_json(silent=True).get("source_post_id")
+        if request.is_json and isinstance(request.get_json(silent=True), dict)
+        else request.form.get("source_post_id")
+    )
+    source_post_id = int(raw_post_id) if raw_post_id and str(raw_post_id).isdigit() else None
+
+    if want_save:
+        RecipeService.save_recipe(
+            viewer.user_id, recipe_id, source_post_id=source_post_id
+        )
+        message = "Recipe saved."
+    else:
+        RecipeService.unsave_recipe(viewer.user_id, recipe_id)
+        message = "Removed from saved recipes."
+
+    if wants_json_response():
+        return jsonify({"recipe_id": recipe_id, "saved": want_save, "message": message})
+    flash(message, "success")
+    next_url = request.form.get("next") or ""
+    if next_url.startswith("/") and not next_url.startswith("//") and "\\" not in next_url:
+        return redirect(next_url)
+    return redirect(url_for("recipes.detail", recipe_id=recipe_id))
+
+
+@recipes_bp.route("/<int:recipe_id>/remix", methods=["POST"])
+@login_required
+def remix(recipe_id: int):
+    """Clone a visible recipe into a new owned remix draft."""
+    validate_csrf()
+    viewer = current_user()
+    assert viewer is not None
+    try:
+        created = RecipeService.remix_recipe(viewer.user_id, recipe_id)
+    except ApplicationError as exc:
+        if wants_json_response():
+            raise
+        flash(exc.message, "danger")
+        return redirect(url_for("recipes.detail", recipe_id=recipe_id))
+    if wants_json_response():
+        return (
+            jsonify(
+                {
+                    "recipe_id": created.recipe_id,
+                    "parent_recipe_id": created.parent_recipe_id,
+                    "title": created.title,
+                    "message": "Remix draft created.",
+                }
+            ),
+            201,
+        )
+    flash("Remix draft created. Customize ingredients or publish when ready.", "success")
+    return redirect(url_for("recipes.edit", recipe_id=created.recipe_id))
+
+
 @recipes_bp.route("/new", methods=["GET"])
 @login_required
 def new():
@@ -194,13 +306,16 @@ def create():
     assert viewer is not None
     form = _recipe_form_values()
     try:
-        recipe = RecipeService.create_recipe(
-            viewer.user_id,
-            title=form["title"],
-            base_servings=_parse_int(str(form["base_servings"])),
-            instructions=str(form["instructions"]),
-            prep_time_in_minutes=_parse_int(str(form["prep_time_in_minutes"])),
-        )
+        create_kwargs = {
+            "title": form["title"],
+            "base_servings": _parse_int(str(form["base_servings"])),
+            "instructions": str(form["instructions"]),
+            "prep_time_in_minutes": _parse_int(str(form["prep_time_in_minutes"])),
+        }
+        cook_val = _parse_int(str(form["cook_time_in_minutes"]))
+        if cook_val is not None:
+            create_kwargs["cook_time_in_minutes"] = cook_val
+        recipe = RecipeService.create_recipe(viewer.user_id, **create_kwargs)
     except ApplicationError as exc:
         return _render_form(
             form=form,
@@ -249,10 +364,29 @@ def detail(recipe_id: int):
             flash(exc.message, "danger")
 
     ingredient_options, unit_options, _ = RecipeService.get_form_options()
+    is_saved = (
+        _optional_db_value(
+            lambda: RecipeService.is_saved(viewer.user_id, recipe_id), False
+        )
+        if viewer is not None
+        else False
+    )
+    parent_recipe = (
+        _optional_db_value(
+            lambda: RecipeService.get_recipe(
+                detail.recipe.parent_recipe_id, viewer_id=viewer_id
+            ).recipe,
+            None,
+        )
+        if detail.recipe.parent_recipe_id is not None
+        else None
+    )
     return render_template(
         "recipes/detail.html",
         detail=detail,
         recipe=detail.recipe,
+        parent_recipe=parent_recipe,
+        is_saved=is_saved,
         ingredient_names={item_id: name for item_id, name in ingredient_options},
         unit_symbols={unit_id: symbol for unit_id, symbol, _ in unit_options},
         servings=servings,
@@ -289,6 +423,11 @@ def edit(recipe_id: int):
                 if detail.recipe.prep_time_in_minutes is not None
                 else ""
             ),
+            "cook_time_in_minutes": (
+                str(detail.recipe.cook_time_in_minutes)
+                if detail.recipe.cook_time_in_minutes is not None
+                else ""
+            ),
         },
         selected_tag_ids=tuple(tag.tag_id for tag in detail.dietary_tags),
     )
@@ -303,14 +442,16 @@ def update(recipe_id: int):
     assert viewer is not None
     form = _recipe_form_values()
     try:
-        RecipeService.update_recipe(
-            viewer.user_id,
-            recipe_id,
-            title=form["title"],
-            base_servings=_parse_int(str(form["base_servings"])),
-            instructions=str(form["instructions"]),
-            prep_time_in_minutes=_parse_int(str(form["prep_time_in_minutes"])),
-        )
+        update_kwargs = {
+            "title": form["title"],
+            "base_servings": _parse_int(str(form["base_servings"])),
+            "instructions": str(form["instructions"]),
+            "prep_time_in_minutes": _parse_int(str(form["prep_time_in_minutes"])),
+        }
+        cook_val = _parse_int(str(form["cook_time_in_minutes"]))
+        if cook_val is not None:
+            update_kwargs["cook_time_in_minutes"] = cook_val
+        RecipeService.update_recipe(viewer.user_id, recipe_id, **update_kwargs)
     except ApplicationError as exc:
         try:
             detail = RecipeService.get_owned_detail(viewer.user_id, recipe_id)

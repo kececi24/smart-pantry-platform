@@ -162,6 +162,79 @@
           </div>
         </div>
 
+        <details class="box is-shadowless mt-4" {% if form_data.get('brand') or form_data.get('lot_code') or form_data.get('unit_cost') or form_data.get('notes') or form_data.get('storage_location_type') %}open{% endif %}>
+          <summary class="has-text-weight-semibold">Optional lot details, cost &amp; condition</summary>
+          <div class="mt-4">
+            <div class="columns is-multiline">
+              <div class="column is-4">
+                <label class="label is-small" for="lot-storage-type">Storage zone</label>
+                <div class="select is-fullwidth">
+                  <select id="lot-storage-type" name="storage_location_type">
+                    <option value="">Unspecified</option>
+                    {% for stype in storage_types or ['pantry', 'fridge', 'freezer', 'counter'] %}
+                      <option value="{{ stype }}" {% if form_data.get('storage_location_type') == stype %}selected{% endif %}>{{ stype|capitalize }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+              </div>
+              <div class="column is-4">
+                <label class="label is-small" for="lot-condition">Condition</label>
+                <div class="select is-fullwidth">
+                  <select id="lot-condition" name="condition_state">
+                    {% for cstate in condition_states or ['unopened', 'opened', 'frozen', 'cooked'] %}
+                      <option value="{{ cstate }}" {% if form_data.get('condition_state', 'unopened') == cstate %}selected{% endif %}>{{ cstate|capitalize }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+              </div>
+              <div class="column is-4">
+                <label class="label is-small" for="lot-acquisition">Source</label>
+                <div class="select is-fullwidth">
+                  <select id="lot-acquisition" name="acquisition_type">
+                    {% for atype in acquisition_types or ['purchased', 'leftover', 'gift', 'homemade', 'split'] %}
+                      <option value="{{ atype }}" {% if form_data.get('acquisition_type', 'purchased') == atype %}selected{% endif %}>{{ atype|capitalize }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+              </div>
+              <div class="column is-4">
+                <label class="label is-small" for="lot-brand">Brand</label>
+                <input id="lot-brand" class="input" type="text" name="brand" maxlength="120" value="{{ form_data.get('brand', '') }}">
+              </div>
+              <div class="column is-4">
+                <label class="label is-small" for="lot-code">Lot code</label>
+                <input id="lot-code" class="input {% if field_errors.get('lot_code') %}is-danger{% endif %}" type="text" name="lot_code" maxlength="64" value="{{ form_data.get('lot_code', '') }}">
+                {% if field_errors.get('lot_code') %}<p class="help is-danger">{{ field_errors.get('lot_code') }}</p>{% endif %}
+              </div>
+              <div class="column is-4">
+                <label class="label is-small" for="lot-barcode">Barcode</label>
+                <input id="lot-barcode" class="input" type="text" name="barcode" maxlength="64" value="{{ form_data.get('barcode', '') }}">
+              </div>
+              <div class="column is-4">
+                <label class="label is-small" for="lot-purchase-date">Purchase date</label>
+                <input id="lot-purchase-date" class="input" type="date" name="purchase_date" value="{{ form_data.get('purchase_date', '') }}">
+              </div>
+              <div class="column is-3">
+                <label class="label is-small" for="lot-cost">Unit cost</label>
+                <input id="lot-cost" class="input" type="number" step="0.01" min="0" name="unit_cost" value="{{ form_data.get('unit_cost', '') }}">
+              </div>
+              <div class="column is-2">
+                <label class="label is-small" for="lot-currency">Currency</label>
+                <input id="lot-currency" class="input {% if field_errors.get('currency') %}is-danger{% endif %}" type="text" maxlength="3" name="currency" value="{{ form_data.get('currency', '') }}" placeholder="USD">
+                {% if field_errors.get('currency') %}<p class="help is-danger">{{ field_errors.get('currency') }}</p>{% endif %}
+              </div>
+              <div class="column is-3">
+                <label class="label is-small" for="lot-store">Store / Source</label>
+                <input id="lot-store" class="input" type="text" maxlength="120" name="purchased_from" value="{{ form_data.get('purchased_from', '') }}">
+              </div>
+            </div>
+            <div class="field">
+              <label class="label is-small" for="lot-notes">Notes</label>
+              <textarea id="lot-notes" class="textarea" rows="2" maxlength="2000" name="notes">{{ form_data.get('notes', '') }}</textarea>
+            </div>
+          </div>
+        </details>
+
         <div class="buttons mt-5">
           <button class="button is-success" type="submit">{% if mode == 'edit' %}Save lot changes{% else %}Add to pantry{% endif %}</button>
           <a class="button is-light" href="{{ url_for('pantry.index') }}">Cancel</a>

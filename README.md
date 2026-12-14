@@ -22,7 +22,7 @@ The application uses Python and Flask with server-rendered Jinja templates, MySQ
 │   ├── repositories/          # Handwritten parameterized raw-SQL queries
 │   ├── services/              # Transactional business workflows
 │   └── controllers/           # Flask blueprints & HTTP handlers
-├── migrations/                # Numbered raw-SQL .up.sql / .down.sql scripts (001–005)
+├── migrations/                # Numbered raw-SQL .up.sql / .down.sql scripts (001–008)
 ├── templates/                 # Jinja2 HTML templates (Bulma + shared macros)
 ├── static/                    # Project CSS & JavaScript
 ├── tests/                     # Offline unit/contract tests & live MySQL integration tests
@@ -71,11 +71,12 @@ python manage.py db upgrade
 python manage.py db verify
 ```
 
-Generate and load the fixed-seed functional dataset (the 14 baseline tables; the feed tables start empty) or benchmark fixtures. `seed functional --reset` deletes and reloads the seeded tables; feed posts are removed with their authors, and their photo files are deleted from `FEED_UPLOAD_DIR`:
+Generate and load the fixed-seed functional dataset, Extended ER links (`Allergens`, `IngredientAllergens`, `IngredientDietaryTags`, `UserFollows`, `SavedRecipes`, `FeedPostBookmarks`), or benchmark fixtures. `seed functional --reset` deletes and reloads the seeded tables; feed posts are removed with their authors, and their photo files are deleted from `FEED_UPLOAD_DIR`:
 
 ```powershell
 python manage.py seed verify-dry-run
 python manage.py seed functional --reset
+python manage.py seed extended
 python manage.py seed benchmark-pantry --rows 100000
 python manage.py seed benchmark-recipes --lines 50000
 ```
@@ -104,6 +105,9 @@ The migrations are applied in order:
 | 003 | `shopping_audit_columns` | `ShoppingLists.updated_at`; `ShoppingListItems.created_at`, `updated_at`, and `source_recipe_id` (`ON DELETE SET NULL`) |
 | 004 | `feed_posts` | `FeedPosts` (cooking feed posts, optional recipe and verified-cook links) |
 | 005 | `feed_post_interactions` | `FeedPostImages`, `FeedPostLikes`, `FeedPostComments` |
+| 006 | `consumption_audit_and_allergens` | `ConsumptionEvents` correction audit columns; `DietaryTags` slugs; 1NF `Allergens` (9 canonical allergens), `IngredientAllergens`, `IngredientDietaryTags` |
+| 007 | `social_saved_and_profiles` | Member profiles (`Users.username`, `avatar_url`, `bio`), default mass/volume units (`UserPreferences`), `UserFollows`, `SavedRecipes`, `FeedPostBookmarks` |
+| 008 | `catalog_pantry_recipe_enrichments` | Enriched `Units` (`base_dimension_key`), `Ingredients` nutrition/brand/barcode/storage, `PantryItems` lot splitting & lineage (`parent_pantry_item_id`, `fill_ratio`), `Recipes` remix lineage, slug, cook time, and moderation audit columns |
 
 When pulling new migrations from the team, run `python manage.py db upgrade` again; two migrations must never share a version number.
 
@@ -138,16 +142,18 @@ Then open `http://127.0.0.1:5000` in your browser.
 
 - `/` — Public landing page
 - `/auth/register`, `/auth/login`, `/auth/logout` (`POST`) — Registration, sign-in, and token-invalidating sign-out
-- `/auth/account`, `/auth/profile`, `/auth/password`, `/auth/preferences`, `/auth/preferences/reset`, `/auth/delete` — Member profile, preferences, dietary tags, password rotation, and guided account deletion
-- `/ingredients`, `/ingredients/<id>`, `/ingredients/units` — Public ingredient and measurement-unit catalog search and browsing
-- `/ingredients/new`, `/ingredients/<id>/edit`, `/ingredients/<id>/delete`, `/ingredients/units/new`, `/ingredients/units/<id>/edit`, `/ingredients/units/<id>/delete` — Admin ingredient and unit maintenance
-- `/recipes/`, `/recipes/<id>` — Public recipe catalog search with pantry matching, and recipe details with missing ingredients
-- `/recipes/mine`, `/recipes/new`, `/recipes/<id>/edit`, `/recipes/<id>/lines`, `/recipes/<id>/tags`, `/recipes/<id>/publish`, `/recipes/<id>/unpublish`, `/recipes/<id>/delete` — Owner recipe authoring and publishing; `/recipes/<id>/moderate` for admins
+- `/auth/account`, `/auth/profile`, `/auth/password`, `/auth/preferences`, `/auth/preferences/reset`, `/auth/delete` — Member profile (`username`, `bio`, `avatar_url`), preferences (including default mass/volume units), dietary tags, password rotation, and guided account deletion
+- `/ingredients`, `/ingredients/<id>`, `/ingredients/units` — Public ingredient & unit catalog search with allergen exclusion (`exclude_allergen_id`) and dietary profile (`dietary_tag_id`) filters, plus nutrition facts and 1NF allergen badges
+- `/ingredients/new`, `/ingredients/<id>/edit`, `/ingredients/<id>/delete`, `/ingredients/units/new`, `/ingredients/units/<id>/edit`, `/ingredients/units/<id>/delete` — Admin ingredient (with extended metadata, allergens, dietary tags) and unit maintenance
+- `/recipes/`, `/recipes/<id>` — Public recipe catalog search with pantry matching & 1NF allergen exclusion filter, and recipe details with missing ingredients, cook-time display, one-click Cook, Save, and Remix
+- `/recipes/mine`, `/recipes/saved`, `/recipes/new`, `/recipes/<id>/edit`, `/recipes/<id>/remix`, `/recipes/<id>/save`, `/recipes/<id>/lines`, `/recipes/<id>/tags`, `/recipes/<id>/publish`, `/recipes/<id>/unpublish`, `/recipes/<id>/delete` — Owner recipe authoring, publishing, remix cloning, and personal saved recipes; `/recipes/<id>/moderate` for admins
+- `/consumption`, `/consumption/cooking`, `/consumption/direct`, `/consumption/<event_id>/edit`, `/consumption/<event_id>/delete`, `/reports` — Atomic FIFO recipe cooking & direct pantry consumption logging, event correction/deletion with stock restoration, and monthly consumption & top-cooked recipe reports
 - `/shopping-lists`, `/shopping-lists/<id>` — Owner-scoped shopping lists and items; adding the same ingredient merges it, purchased rows report a conflict, and lines added from a recipe show which recipe they came from
 - `/shopping-lists/recipe-shortages/<recipe id>`, `/recipes/<id>/shortages` — Review a recipe's missing amounts and add them to a list
 - `/shopping-lists/<id>/items/<ingredient id>/confirm` — Confirm a purchase into the pantry exactly once
-- `/pantry`, `/pantry/summary`, `/pantry/new`, `/pantry/<id>/edit`, `/pantry/<id>/delete` — Owner-scoped pantry-lot CRUD, status classification, expiration views, and compatible-unit usable stock aggregation
-- `/feed`, `/feed?mine=1`, `/feed/<id>` — Cooking feed: own posts plus everyone's public posts, with a post detail page
+- `/pantry`, `/pantry/summary`, `/pantry/new`, `/pantry/<id>/edit`, `/pantry/<id>/split`, `/pantry/<id>/delete` — Owner-scoped pantry-lot CRUD (brand, barcode, lot code, cost, condition), lot splitting with parent/child lineage, status classification, expiration views, and compatible-unit usable stock aggregation
+- `/feed`, `/feed?tab=following`, `/feed?tab=bookmarks`, `/feed?mine=1`, `/feed/<id>` — Cooking feed (All, Following, Bookmarks, Mine) with live pantry-match badges (`Ready to cook`), one-click recipe saves, and post details
+- `/users/<user_id>`, `/users/<user_id>/follow`, `/feed/<id>/bookmark` — Public member profiles, follower/following graph, and post bookmarks
 - `/feed` (`POST`), `/feed/<id>/edit`, `/feed/<id>/delete` — Share, edit, or delete a post (optional recipe, rating, preparation time, verified-cook event, and photos)
 - `/feed/<id>/images`, `/feed/<id>/images/<image id>/cover`, `/feed/<id>/images/<image id>/delete`, `/feed/media/<key>` — Author photo management and access-checked photo delivery
 - `/feed/<id>/like`, `/feed/<id>/comments`, `/feed/<id>/comments/<comment id>/delete` — Likes, comments with one level of replies, and soft deletion by the comment author, post author, or an admin

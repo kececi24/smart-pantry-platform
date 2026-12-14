@@ -30,8 +30,10 @@ from smart_pantry.models.recipe import (
 
 
 _RECIPE_COLUMNS = """
-    r.recipe_id, r.author_id, r.title, r.instructions, r.base_servings,
-    r.prep_time_in_minutes, r.status, r.moderation_reason, r.created_at, r.updated_at
+    r.recipe_id, r.author_id, r.parent_recipe_id, r.title, r.slug, r.cover_image_url,
+    r.instructions, r.base_servings, r.prep_time_in_minutes, r.cook_time_in_minutes,
+    r.status, r.moderated_by, r.moderation_reason, r.moderated_at,
+    r.created_at, r.updated_at
 """
 
 _SORT_SQL = {
@@ -90,6 +92,9 @@ def _in_default_unit(base_quantity: object, base_multiplier: object) -> Decimal:
 
 def _row_to_recipe(row: dict) -> Recipe:
     prep_time = row.get("prep_time_in_minutes")
+    cook_time = row.get("cook_time_in_minutes")
+    parent_id = row.get("parent_recipe_id")
+    moderated_by_raw = row.get("moderated_by")
     return Recipe(
         recipe_id=int(row["recipe_id"]),
         author_id=coerce_uuid(bytes(row["author_id"])),
@@ -101,6 +106,12 @@ def _row_to_recipe(row: dict) -> Recipe:
         moderation_reason=row.get("moderation_reason"),
         created_at=row.get("created_at"),
         updated_at=row.get("updated_at"),
+        parent_recipe_id=int(parent_id) if parent_id is not None else None,
+        slug=row.get("slug"),
+        cover_image_url=row.get("cover_image_url"),
+        cook_time_in_minutes=int(cook_time) if cook_time is not None else None,
+        moderated_by=coerce_uuid(bytes(moderated_by_raw)) if moderated_by_raw is not None else None,
+        moderated_at=row.get("moderated_at"),
     )
 
 
@@ -144,12 +155,12 @@ class RecipeRepository:
     # ---------- Recipe header CRUD ----------
 
     @staticmethod
-    def get_by_id(connection, recipe_id: int) -> Recipe | None:
+    def get_by_id(connection, recipe_id: int, *, lock: bool = False) -> Recipe | None:
+        sql = f"SELECT {_RECIPE_COLUMNS} FROM Recipes r WHERE r.recipe_id = %s LIMIT 1"
+        if lock:
+            sql += " FOR UPDATE"
         with connection.cursor() as cursor:
-            cursor.execute(
-                f"SELECT {_RECIPE_COLUMNS} FROM Recipes r WHERE r.recipe_id = %s LIMIT 1",
-                (recipe_id,),
-            )
+            cursor.execute(sql, (recipe_id,))
             row = cursor.fetchone()
         return _row_to_recipe(row) if row else None
 
@@ -214,22 +225,36 @@ class RecipeRepository:
         base_servings: int,
         prep_time_in_minutes: int | None,
         status: str = "draft",
+        cook_time_in_minutes: int | None = None,
+        parent_recipe_id: int | None = None,
+        cover_image_url: str | None = None,
     ) -> Recipe:
+        from smart_pantry.models.recipe import recipe_slug
+
         with connection.cursor() as cursor:
             cursor.execute(
                 """INSERT INTO Recipes
-                   (author_id, title, instructions, base_servings, prep_time_in_minutes, status)
-                   VALUES (%s, %s, %s, %s, %s, %s)""",
+                   (author_id, parent_recipe_id, title, cover_image_url,
+                    instructions, base_servings, prep_time_in_minutes,
+                    cook_time_in_minutes, status)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 (
                     uuid_to_db(author_id),
+                    parent_recipe_id,
                     title,
+                    cover_image_url,
                     instructions,
                     base_servings,
                     prep_time_in_minutes,
+                    cook_time_in_minutes,
                     status,
                 ),
             )
             recipe_id = int(cursor.lastrowid)
+            cursor.execute(
+                "UPDATE Recipes SET slug = %s WHERE recipe_id = %s",
+                (recipe_slug(title, recipe_id), recipe_id),
+            )
         recipe = RecipeRepository.get_by_id(connection, recipe_id)
         assert recipe is not None
         return recipe
@@ -243,13 +268,28 @@ class RecipeRepository:
         instructions: str | None,
         base_servings: int,
         prep_time_in_minutes: int | None,
+        cook_time_in_minutes: int | None = None,
+        cover_image_url: str | None = None,
     ) -> Recipe:
+        from smart_pantry.models.recipe import recipe_slug
+
         with connection.cursor() as cursor:
             cursor.execute(
-                """UPDATE Recipes SET title = %s, instructions = %s,
-                       base_servings = %s, prep_time_in_minutes = %s
+                """UPDATE Recipes SET title = %s, slug = %s, instructions = %s,
+                       base_servings = %s, prep_time_in_minutes = %s,
+                       cook_time_in_minutes = %s,
+                       cover_image_url = COALESCE(%s, cover_image_url)
                    WHERE recipe_id = %s""",
-                (title, instructions, base_servings, prep_time_in_minutes, recipe_id),
+                (
+                    title,
+                    recipe_slug(title, recipe_id),
+                    instructions,
+                    base_servings,
+                    prep_time_in_minutes,
+                    cook_time_in_minutes,
+                    cover_image_url,
+                    recipe_id,
+                ),
             )
             affected = cursor.rowcount
         if affected == 0 and RecipeRepository.get_by_id(connection, recipe_id) is None:
@@ -265,12 +305,29 @@ class RecipeRepository:
         *,
         status: str,
         moderation_reason: str | None = None,
+        moderated_by: uuid.UUID | None = None,
     ) -> Recipe:
         with connection.cursor() as cursor:
-            cursor.execute(
-                "UPDATE Recipes SET status = %s, moderation_reason = %s WHERE recipe_id = %s",
-                (status, moderation_reason, recipe_id),
-            )
+            if moderated_by is not None:
+                cursor.execute(
+                    """UPDATE Recipes
+                       SET status = %s,
+                           moderation_reason = %s,
+                           moderated_by = %s,
+                           moderated_at = CURRENT_TIMESTAMP(6)
+                       WHERE recipe_id = %s""",
+                    (status, moderation_reason, uuid_to_db(moderated_by), recipe_id),
+                )
+            else:
+                cursor.execute(
+                    """UPDATE Recipes
+                       SET status = %s,
+                           moderation_reason = %s,
+                           moderated_by = NULL,
+                           moderated_at = NULL
+                       WHERE recipe_id = %s""",
+                    (status, moderation_reason, recipe_id),
+                )
             affected = cursor.rowcount
         if affected == 0 and RecipeRepository.get_by_id(connection, recipe_id) is None:
             raise NotFoundError(f"Recipe {recipe_id} does not exist.")
@@ -451,6 +508,7 @@ class RecipeRepository:
         title: str | None = None,
         max_prep_time: int | None = None,
         required_tag_ids: Sequence[int] = (),
+        exclude_allergen_ids: Sequence[int] = (),
         sort_order: str = "title",
         limit: int,
         offset: int,
@@ -481,6 +539,16 @@ class RecipeRepository:
                 )"""
             )
             params.extend(int(tag_id) for tag_id in required_tag_ids)
+        if exclude_allergen_ids:
+            placeholders = ", ".join(["%s"] * len(exclude_allergen_ids))
+            conditions.append(
+                f"""NOT EXISTS (
+                    SELECT 1 FROM RecipeIngredients ri
+                    JOIN IngredientAllergens ia ON ia.ingredient_id = ri.ingredient_id
+                    WHERE ri.recipe_id = r.recipe_id AND ia.allergen_id IN ({placeholders})
+                )"""
+            )
+            params.extend(int(aid) for aid in exclude_allergen_ids)
 
         where_sql = " AND ".join(conditions)
         with connection.cursor() as cursor:
@@ -498,6 +566,65 @@ class RecipeRepository:
             )
             rows = cursor.fetchall()
         return [_row_to_recipe(row) for row in rows], total
+
+    # ---------- Saved recipes (SavedRecipes) & allergens ----------
+
+    @staticmethod
+    def save_recipe(
+        connection,
+        user_id: uuid.UUID,
+        recipe_id: int,
+        *,
+        source_post_id: int | None = None,
+    ) -> None:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """INSERT INTO SavedRecipes (user_id, recipe_id, source_post_id)
+                   VALUES (%s, %s, %s)
+                   ON DUPLICATE KEY UPDATE
+                       source_post_id = COALESCE(VALUES(source_post_id), source_post_id)""",
+                (uuid_to_db(user_id), recipe_id, source_post_id),
+            )
+
+    @staticmethod
+    def unsave_recipe(connection, user_id: uuid.UUID, recipe_id: int) -> None:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM SavedRecipes WHERE user_id = %s AND recipe_id = %s",
+                (uuid_to_db(user_id), recipe_id),
+            )
+
+    @staticmethod
+    def is_saved_by(connection, user_id: uuid.UUID, recipe_id: int) -> bool:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT 1 FROM SavedRecipes WHERE user_id = %s AND recipe_id = %s LIMIT 1",
+                (uuid_to_db(user_id), recipe_id),
+            )
+            return cursor.fetchone() is not None
+
+    @staticmethod
+    def list_saved_by_user(connection, user_id: uuid.UUID) -> list[Recipe]:
+        raw_user = uuid_to_db(user_id)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"""SELECT {_RECIPE_COLUMNS}
+                    FROM SavedRecipes sr
+                    JOIN Recipes r ON r.recipe_id = sr.recipe_id
+                    WHERE sr.user_id = %s
+                      AND (r.status = 'published' OR r.author_id = %s)
+                    ORDER BY sr.created_at DESC, r.recipe_id DESC""",
+                (raw_user, raw_user),
+            )
+            return [_row_to_recipe(row) for row in cursor.fetchall()]
+
+    @staticmethod
+    def list_allergens(connection) -> list[dict]:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT allergen_id, name, slug FROM Allergens ORDER BY name ASC"
+            )
+            return list(cursor.fetchall())
 
     # ---------- Q-03: pantry matching and expiry ranking ----------
 

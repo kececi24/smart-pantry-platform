@@ -19,7 +19,35 @@
         <p class="subtitle is-6">
           Default unit: <strong>{{ detail.ingredient.default_unit_name }} ({{ detail.ingredient.default_unit_symbol }})</strong>
           · Dimension: <strong>{{ detail.ingredient.measurement_type|capitalize }}</strong>
+          {% if detail.ingredient.default_storage_type %}
+            · Typical storage: <strong>{{ detail.ingredient.default_storage_type|capitalize }}</strong>
+          {% endif %}
+          {% if detail.ingredient.default_shelf_life_days %}
+            · Shelf life: <strong>{{ detail.ingredient.default_shelf_life_days }} days</strong>
+          {% endif %}
         </p>
+        {% if detail.ingredient.description %}
+          <p class="mb-2">{{ detail.ingredient.description }}</p>
+        {% endif %}
+        {% if detail.ingredient.brand or detail.ingredient.barcode or detail.ingredient.is_perishable %}
+          <div class="tags mb-2">
+            {% if detail.ingredient.brand %}<span class="tag is-light">Brand: {{ detail.ingredient.brand }}</span>{% endif %}
+            {% if detail.ingredient.barcode %}<span class="tag is-light">Barcode: {{ detail.ingredient.barcode }}</span>{% endif %}
+            {% if detail.ingredient.is_perishable %}<span class="tag is-warning is-light">Perishable</span>{% endif %}
+          </div>
+        {% endif %}
+        {% if detail.allergens or detail.dietary_tags %}
+          <div class="tags">
+            {% for allergen in detail.allergens %}
+              <span class="tag {% if allergen.relation_type == 'contains' %}is-danger is-light{% else %}is-warning is-light{% endif %}">
+                {% if allergen.relation_type == 'contains' %}Contains{% else %}May contain{% endif %} {{ allergen.name }}
+              </span>
+            {% endfor %}
+            {% for tag in detail.dietary_tags %}
+              <span class="tag is-success is-light">{{ tag.name }}</span>
+            {% endfor %}
+          </div>
+        {% endif %}
       </div>
       <div class="buttons">
         {% if current_user() %}
@@ -30,6 +58,33 @@
         {% endif %}
       </div>
     </div>
+
+    {% if detail.ingredient.calories_kcal is not none or detail.ingredient.protein_g is not none or detail.ingredient.carbohydrate_g is not none or detail.ingredient.fat_g is not none %}
+      <div class="box">
+        <h2 class="title is-5">
+          Nutrition facts
+          {% if detail.ingredient.nutrition_basis_quantity %}
+            <span class="has-text-weight-normal is-size-6 has-text-grey">
+              per {{ format_quantity(detail.ingredient.nutrition_basis_quantity) }} {{ detail.ingredient.default_unit_symbol }}
+            </span>
+          {% endif %}
+        </h2>
+        <div class="columns is-mobile is-multiline">
+          {% if detail.ingredient.calories_kcal is not none %}
+            <div class="column is-6-mobile is-3-tablet"><p class="is-size-7 has-text-grey">Calories</p><p class="title is-5">{{ format_quantity(detail.ingredient.calories_kcal) }} kcal</p></div>
+          {% endif %}
+          {% if detail.ingredient.protein_g is not none %}
+            <div class="column is-6-mobile is-3-tablet"><p class="is-size-7 has-text-grey">Protein</p><p class="title is-5">{{ format_quantity(detail.ingredient.protein_g) }} g</p></div>
+          {% endif %}
+          {% if detail.ingredient.carbohydrate_g is not none %}
+            <div class="column is-6-mobile is-3-tablet"><p class="is-size-7 has-text-grey">Carbs</p><p class="title is-5">{{ format_quantity(detail.ingredient.carbohydrate_g) }} g</p></div>
+          {% endif %}
+          {% if detail.ingredient.fat_g is not none %}
+            <div class="column is-6-mobile is-3-tablet"><p class="is-size-7 has-text-grey">Fat</p><p class="title is-5">{{ format_quantity(detail.ingredient.fat_g) }} g</p></div>
+          {% endif %}
+        </div>
+      </div>
+    {% endif %}
 
     <div class="box">
       <h2 class="title is-5">Compatible measurement units</h2>

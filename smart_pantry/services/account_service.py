@@ -26,9 +26,12 @@ from smart_pantry.models.account import (
     User,
     UserAuthRecord,
     UserPreference,
+    validate_avatar_url,
+    validate_bio,
     validate_email_format,
     validate_full_name,
     validate_preferences,
+    validate_username,
 )
 from smart_pantry.repositories.feed_repository import FeedRepository
 from smart_pantry.repositories.preference_repository import PreferenceRepository
@@ -171,11 +174,17 @@ class AccountService:
         *,
         full_name: str,
         email: str,
+        username: str | None = None,
+        avatar_url: str | None = None,
+        bio: str | None = None,
         connection=None,
     ) -> User:
-        """Update owned account full_name and normalized_email (FR-02)."""
+        """Update owned account profile details (FR-02 & Extended ER)."""
         cleaned_name = validate_full_name(full_name)
         normalized = validate_email_format(normalize_email(email))
+        cleaned_username = validate_username(username)
+        cleaned_avatar = validate_avatar_url(avatar_url)
+        cleaned_bio = validate_bio(bio)
 
         try:
             with transaction(connection) as conn:
@@ -184,8 +193,13 @@ class AccountService:
                     user_id,
                     full_name=cleaned_name,
                     normalized_email=normalized,
+                    username=cleaned_username,
+                    avatar_url=cleaned_avatar,
+                    bio=cleaned_bio,
                 )
         except ConflictError as exc:
+            if exc.field_errors:
+                raise
             raise ConflictError(
                 "An account with this e-mail already exists.",
                 field_errors={"email": "An account with this e-mail already exists."},
@@ -213,15 +227,22 @@ class AccountService:
             return UserRepository.update_password(conn, user_id, new_hash)
 
     @staticmethod
+    def get_unit_default_options(*, connection=None) -> dict[str, list[dict]]:
+        conn = connection or get_db()
+        return PreferenceRepository.list_unit_default_options(conn)
+
+    @staticmethod
     def update_preferences(
         user_id: uuid.UUID,
         *,
         expiry_alert_days: int,
         preferred_sort_order: str,
         tag_ids: Sequence[int],
+        default_mass_unit_id: int | None = None,
+        default_volume_unit_id: int | None = None,
         connection=None,
     ) -> UserPreference:
-        """Update scalar preference settings and selected dietary tags atomically (FR-03)."""
+        """Update scalar preference settings, default units, and dietary tags atomically (FR-03)."""
         days, sort_order = validate_preferences(expiry_alert_days, preferred_sort_order)
 
         with transaction(connection) as conn:
@@ -230,6 +251,8 @@ class AccountService:
                 user_id,
                 expiry_alert_days=days,
                 preferred_sort_order=sort_order,
+                default_mass_unit_id=default_mass_unit_id,
+                default_volume_unit_id=default_volume_unit_id,
             )
             PreferenceRepository.replace_tags(conn, user_id, tag_ids)
             reloaded = PreferenceRepository.get_for_user(conn, user_id)

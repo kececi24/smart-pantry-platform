@@ -26,6 +26,7 @@ from smart_pantry.models.recipe import (
     RecipeIngredient,
     RecipeMatch,
     RecipeShortage,
+    validate_cook_time,
     validate_instructions,
     validate_moderation_reason,
     validate_pagination,
@@ -60,8 +61,14 @@ def _require_admin(connection, acting_admin_id: uuid.UUID) -> User:
     return admin
 
 
-def _get_owned(connection, recipe_id: int, user_id: uuid.UUID) -> Recipe:
-    recipe = RecipeRepository.get_by_id(connection, recipe_id)
+def _get_owned(
+    connection, recipe_id: int, user_id: uuid.UUID, *, lock: bool = False
+) -> Recipe:
+    recipe = (
+        RecipeRepository.get_by_id(connection, recipe_id, lock=True)
+        if lock
+        else RecipeRepository.get_by_id(connection, recipe_id)
+    )
     if recipe is None:
         raise NotFoundError("Recipe not found.")
     if recipe.author_id != user_id:
@@ -82,6 +89,7 @@ class RecipeService:
         base_servings: int,
         instructions: str | None = None,
         prep_time_in_minutes: int | None = None,
+        cook_time_in_minutes: int | None = None,
         connection=None,
     ) -> Recipe:
         """Create an owned draft with validated content (FR-07)."""
@@ -89,6 +97,7 @@ class RecipeService:
         servings = validate_servings(base_servings)
         cleaned_instructions = validate_instructions(instructions)
         prep_time = validate_prep_time(prep_time_in_minutes)
+        cook_time = validate_cook_time(cook_time_in_minutes)
 
         with transaction(connection) as conn:
             return RecipeRepository.create(
@@ -98,6 +107,7 @@ class RecipeService:
                 instructions=cleaned_instructions,
                 base_servings=servings,
                 prep_time_in_minutes=prep_time,
+                cook_time_in_minutes=cook_time,
                 status=DEFAULT_RECIPE_STATUS,
             )
 
@@ -110,6 +120,7 @@ class RecipeService:
         base_servings: int,
         instructions: str | None = None,
         prep_time_in_minutes: int | None = None,
+        cook_time_in_minutes: int | None = None,
         connection=None,
     ) -> Recipe:
         """Edit an owned recipe's header fields (FR-07)."""
@@ -117,6 +128,7 @@ class RecipeService:
         servings = validate_servings(base_servings)
         cleaned_instructions = validate_instructions(instructions)
         prep_time = validate_prep_time(prep_time_in_minutes)
+        cook_time = validate_cook_time(cook_time_in_minutes)
 
         with transaction(connection) as conn:
             _get_owned(conn, recipe_id, user_id)
@@ -127,6 +139,7 @@ class RecipeService:
                 instructions=cleaned_instructions,
                 base_servings=servings,
                 prep_time_in_minutes=prep_time,
+                cook_time_in_minutes=cook_time,
             )
 
     @staticmethod
@@ -241,7 +254,11 @@ class RecipeService:
             if not recipe.is_published:
                 raise ConflictError("Only published recipes can be moderated.")
             return RecipeRepository.set_status(
-                conn, recipe_id, status="draft", moderation_reason=cleaned_reason
+                conn,
+                recipe_id,
+                status="draft",
+                moderation_reason=cleaned_reason,
+                moderated_by=acting_admin_id,
             )
 
     # ---------- Ingredient lines ----------
@@ -329,10 +346,14 @@ class RecipeService:
         *,
         connection=None,
     ) -> bool:
-        """Remove one owned recipe line (FR-08)."""
+        """Remove one owned recipe line; lock and protect published last-line invariant."""
         ingredient = _positive_int(ingredient_id, "ingredient_id")
         with transaction(connection) as conn:
-            _get_owned(conn, recipe_id, user_id)
+            recipe = _get_owned(conn, recipe_id, user_id, lock=True)
+            if recipe.is_published and RecipeRepository.count_lines(conn, recipe_id) <= 1:
+                raise ConflictError(
+                    "Published recipes must keep at least one ingredient line. Unpublish first."
+                )
             if not RecipeRepository.remove_ingredient(conn, recipe_id, ingredient):
                 raise NotFoundError("Recipe line not found.")
             return True
@@ -362,12 +383,13 @@ class RecipeService:
         title: str | None = None,
         max_prep_time: int | None = None,
         tag_ids=None,
+        exclude_allergen_ids=None,
         sort_order: str | None = None,
         limit: int = 20,
         offset: int = 0,
         connection=None,
     ) -> tuple[list[Recipe], int]:
-        """Search visible recipes with dietary filters and pagination (Q-02, FR-09)."""
+        """Search visible recipes with dietary & allergen filters and pagination (Q-02, FR-09)."""
         page_size, page_offset = validate_pagination(limit, offset)
         order = validate_sort_order(sort_order)
         prep_time = validate_prep_time(max_prep_time)
@@ -384,7 +406,11 @@ class RecipeService:
             requested_tags = preferences.dietary_tags if preferences else ()
             requested_tags = tuple(tag.tag_id for tag in requested_tags)
         cleaned_tags = validate_tag_ids(requested_tags or ())
+        cleaned_allergens = validate_tag_ids(exclude_allergen_ids or ())
 
+        kwargs = {}
+        if cleaned_allergens:
+            kwargs["exclude_allergen_ids"] = cleaned_allergens
         return RecipeRepository.search(
             conn,
             viewer_id,
@@ -394,7 +420,94 @@ class RecipeService:
             sort_order=order,
             limit=page_size,
             offset=page_offset,
+            **kwargs,
         )
+
+    # ---------- Remix, saved recipes & allergens (Extended ER) ----------
+
+    @staticmethod
+    def remix_recipe(
+        user_id: uuid.UUID,
+        source_recipe_id: int,
+        *,
+        connection=None,
+    ) -> Recipe:
+        """Clone a visible published recipe (or own recipe) into a new owned draft."""
+        checked_id = _positive_int(source_recipe_id, "recipe_id")
+        with transaction(connection) as conn:
+            detail = RecipeRepository.get_detail(conn, checked_id)
+            if detail is None or (
+                not detail.recipe.is_published and detail.recipe.author_id != user_id
+            ):
+                raise NotFoundError("Recipe not found.")
+            suffix = " (Remix)"
+            max_base = MAX_TITLE_LENGTH - len(suffix)
+            remix_title = detail.recipe.title[:max_base].rstrip() + suffix
+            created = RecipeRepository.create(
+                conn,
+                author_id=user_id,
+                parent_recipe_id=detail.recipe.recipe_id,
+                title=remix_title,
+                instructions=detail.recipe.instructions,
+                base_servings=detail.recipe.base_servings,
+                prep_time_in_minutes=detail.recipe.prep_time_in_minutes,
+                cook_time_in_minutes=detail.recipe.cook_time_in_minutes,
+                cover_image_url=detail.recipe.cover_image_url,
+                status=DEFAULT_RECIPE_STATUS,
+            )
+            for line in detail.ingredients:
+                RecipeRepository.add_ingredient(
+                    conn,
+                    RecipeIngredient(
+                        recipe_id=created.recipe_id,
+                        ingredient_id=line.ingredient_id,
+                        unit_id=line.unit_id,
+                        required_quantity=line.required_quantity,
+                        preparation_note=line.preparation_note,
+                    ),
+                )
+            if detail.dietary_tags:
+                RecipeRepository.replace_tags(
+                    conn,
+                    created.recipe_id,
+                    [tag.tag_id for tag in detail.dietary_tags],
+                )
+            return created
+
+    @staticmethod
+    def save_recipe(
+        user_id: uuid.UUID,
+        recipe_id: int,
+        *,
+        source_post_id: int | None = None,
+        connection=None,
+    ) -> None:
+        checked_id = _positive_int(recipe_id, "recipe_id")
+        with transaction(connection) as conn:
+            recipe = RecipeRepository.get_by_id(conn, checked_id)
+            if recipe is None or (not recipe.is_published and recipe.author_id != user_id):
+                raise NotFoundError("Recipe not found.")
+            RecipeRepository.save_recipe(
+                conn, user_id, checked_id, source_post_id=source_post_id
+            )
+
+    @staticmethod
+    def unsave_recipe(user_id: uuid.UUID, recipe_id: int, *, connection=None) -> None:
+        checked_id = _positive_int(recipe_id, "recipe_id")
+        with transaction(connection) as conn:
+            RecipeRepository.unsave_recipe(conn, user_id, checked_id)
+
+    @staticmethod
+    def is_saved(user_id: uuid.UUID, recipe_id: int, *, connection=None) -> bool:
+        return RecipeRepository.is_saved_by(connection or get_db(), user_id, recipe_id)
+
+    @staticmethod
+    def list_saved_recipes(user_id: uuid.UUID, *, connection=None) -> list[Recipe]:
+        return RecipeRepository.list_saved_by_user(connection or get_db(), user_id)
+
+    @staticmethod
+    def list_allergens(*, connection=None) -> list[dict]:
+        return RecipeRepository.list_allergens(connection or get_db())
 
     @staticmethod
     def match_pantry(

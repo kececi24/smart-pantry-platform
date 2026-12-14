@@ -21,7 +21,8 @@ from smart_pantry.models.feed import (
 
 _DUPLICATE_KEY = 1062
 
-# Parameters, in order: viewer (recipe visibility), viewer (liked flag).
+# Parameters, in order: viewer (liked flag), viewer (bookmarked flag),
+# viewer (saved recipe flag), viewer (recipe visibility).
 _POST_SELECT = """
     SELECT p.post_id, p.author_id, u.full_name AS author_name,
            p.recipe_id, r.title AS recipe_title, p.consumption_event_id,
@@ -32,6 +33,12 @@ _POST_SELECT = """
              WHERE fc.post_id = p.post_id AND fc.is_deleted = 0) AS comment_count,
            EXISTS (SELECT 1 FROM FeedPostLikes vl
                     WHERE vl.post_id = p.post_id AND vl.user_id = %s) AS liked_by_viewer,
+           EXISTS (SELECT 1 FROM FeedPostBookmarks fb
+                    WHERE fb.post_id = p.post_id AND fb.user_id = %s) AS bookmarked_by_viewer,
+           (p.recipe_id IS NOT NULL AND EXISTS (
+               SELECT 1 FROM SavedRecipes sr
+                WHERE sr.recipe_id = p.recipe_id AND sr.user_id = %s
+           )) AS recipe_saved_by_viewer,
            (SELECT fi.storage_key FROM FeedPostImages fi
              WHERE fi.post_id = p.post_id
              ORDER BY fi.is_cover DESC, fi.display_order ASC
@@ -71,6 +78,8 @@ def _post_from_row(row) -> FeedPost:
         comment_count=int(row.get("comment_count") or 0),
         liked_by_viewer=bool(row.get("liked_by_viewer")),
         cover_storage_key=row.get("cover_storage_key"),
+        bookmarked_by_viewer=bool(row.get("bookmarked_by_viewer")),
+        recipe_saved_by_viewer=bool(row.get("recipe_saved_by_viewer")),
     )
 
 
@@ -113,12 +122,22 @@ class FeedRepository:
         viewer_id: uuid.UUID,
         *,
         author_id: uuid.UUID | None = None,
+        following_only: bool = False,
+        bookmarked_only: bool = False,
         limit: int = 20,
         offset: int = 0,
     ) -> list[FeedPost]:
         viewer = uuid_to_db(viewer_id)
-        sql = _POST_SELECT + " WHERE " + _VISIBLE_TO_VIEWER
-        params: list[object] = [viewer, viewer, viewer]
+        sql = _POST_SELECT
+        params: list[object] = [viewer, viewer, viewer, viewer]
+        if following_only:
+            sql += " INNER JOIN UserFollows uf ON uf.followee_id = p.author_id AND uf.follower_id = %s"
+            params.append(viewer)
+        if bookmarked_only:
+            sql += " INNER JOIN FeedPostBookmarks fbf ON fbf.post_id = p.post_id AND fbf.user_id = %s"
+            params.append(viewer)
+        sql += " WHERE " + _VISIBLE_TO_VIEWER
+        params.append(viewer)
         if author_id is not None:
             sql += " AND p.author_id = %s"
             params.append(uuid_to_db(author_id))
@@ -137,20 +156,72 @@ class FeedRepository:
         if lock:
             sql += " FOR UPDATE OF p"
         with connection.cursor() as cursor:
-            cursor.execute(sql, (viewer, viewer, post_id, viewer))
+            cursor.execute(sql, (viewer, viewer, viewer, viewer, post_id, viewer))
             row = cursor.fetchone()
         return None if row is None else _post_from_row(row)
 
     @staticmethod
     def get_post_for_moderation(connection, post_id: int) -> FeedPost | None:
         """Admin view: any post regardless of visibility, locked for the update."""
+        zero = b"\0" * 16
         with connection.cursor() as cursor:
             cursor.execute(
                 _POST_SELECT + " WHERE p.post_id = %s FOR UPDATE OF p",
-                (b"\0" * 16, b"\0" * 16, post_id),
+                (zero, zero, zero, zero, post_id),
             )
             row = cursor.fetchone()
         return None if row is None else _post_from_row(row)
+
+    @staticmethod
+    def pantry_readiness_for_recipes(
+        connection, viewer_id: uuid.UUID, recipe_ids: list[int] | tuple[int, ...]
+    ) -> dict[int, tuple[bool, int]]:
+        """Batch-compute (ready_to_cook, missing_line_count) per recipe_id for base servings."""
+        unique_ids = sorted({int(rid) for rid in recipe_ids if rid})
+        if not unique_ids:
+            return {}
+        placeholders = ", ".join(["%s"] * len(unique_ids))
+        raw_viewer = uuid_to_db(viewer_id)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"""
+                WITH usable AS (
+                    SELECT pi.ingredient_id, u.measurement_type,
+                           SUM(pi.remaining_quantity * u.base_multiplier) AS available_base
+                    FROM PantryItems pi
+                    JOIN Units u ON u.unit_id = pi.unit_id
+                    WHERE pi.user_id = %s
+                      AND pi.remaining_quantity > 0
+                      AND (pi.expiration_date IS NULL OR pi.expiration_date >= CURDATE())
+                    GROUP BY pi.ingredient_id, u.measurement_type
+                )
+                SELECT ri.recipe_id,
+                       COUNT(*) AS line_count,
+                       SUM(
+                           CASE
+                               WHEN COALESCE(st.available_base, 0)
+                                    >= ri.required_quantity * ru.base_multiplier
+                               THEN 0 ELSE 1
+                           END
+                       ) AS missing_count
+                FROM RecipeIngredients ri
+                JOIN Units ru ON ru.unit_id = ri.unit_id
+                LEFT JOIN usable st
+                  ON st.ingredient_id = ri.ingredient_id
+                 AND st.measurement_type = ru.measurement_type
+                WHERE ri.recipe_id IN ({placeholders})
+                GROUP BY ri.recipe_id
+                """,
+                tuple([raw_viewer, *unique_ids]),
+            )
+            rows = cursor.fetchall()
+        result: dict[int, tuple[bool, int]] = {}
+        for row in rows:
+            missing = int(row.get("missing_count") or 0)
+            lines = int(row.get("line_count") or 0)
+            if lines > 0:
+                result[int(row["recipe_id"])] = (missing == 0, missing)
+        return result
 
     @staticmethod
     def insert_post(connection, author_id: uuid.UUID, post: NewPost) -> int:

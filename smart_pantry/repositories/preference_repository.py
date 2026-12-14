@@ -44,8 +44,13 @@ class PreferenceRepository:
         raw_id = uuid_to_db(user_id)
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT user_id, expiry_alert_days, preferred_sort_order, updated_at FROM UserPreferences WHERE user_id = %s LIMIT 1",
-                (raw_id,)
+                """
+                SELECT user_id, expiry_alert_days, preferred_sort_order,
+                       default_mass_unit_id, default_volume_unit_id, updated_at
+                FROM UserPreferences
+                WHERE user_id = %s LIMIT 1
+                """,
+                (raw_id,),
             )
             pref_row = cursor.fetchone()
 
@@ -63,13 +68,34 @@ class PreferenceRepository:
             DietaryTag(tag_id=int(row["tag_id"]), name=str(row["name"]))
             for row in tag_rows
         )
+        mass_unit = pref_row.get("default_mass_unit_id")
+        vol_unit = pref_row.get("default_volume_unit_id")
         return UserPreference(
             user_id=coerce_uuid(pref_row["user_id"]),
             expiry_alert_days=int(pref_row["expiry_alert_days"]),
             preferred_sort_order=str(pref_row["preferred_sort_order"]),
             dietary_tags=tags,
             updated_at=pref_row.get("updated_at"),
+            default_mass_unit_id=int(mass_unit) if mass_unit is not None else None,
+            default_volume_unit_id=int(vol_unit) if vol_unit is not None else None,
         )
+
+    @staticmethod
+    def list_unit_default_options(connection) -> dict[str, list[dict]]:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT unit_id, symbol, full_name, measurement_type
+                FROM Units
+                WHERE measurement_type IN ('mass', 'volume') AND is_active = 1
+                ORDER BY measurement_type ASC, base_multiplier ASC, unit_id ASC
+                """
+            )
+            rows = cursor.fetchall()
+        return {
+            "mass": [r for r in rows if r["measurement_type"] == "mass"],
+            "volume": [r for r in rows if r["measurement_type"] == "volume"],
+        }
 
     @staticmethod
     def update_for_user(
@@ -78,17 +104,34 @@ class PreferenceRepository:
         *,
         expiry_alert_days: int,
         preferred_sort_order: str,
+        default_mass_unit_id: int | None = None,
+        default_volume_unit_id: int | None = None,
     ) -> UserPreference:
         """Update scalar preference fields for user_id and return the reloaded UserPreference."""
         days, sort_order = validate_preferences(expiry_alert_days, preferred_sort_order)
         raw_id = uuid_to_db(user_id)
 
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "UPDATE UserPreferences SET expiry_alert_days = %s, preferred_sort_order = %s WHERE user_id = %s",
-                (days, sort_order, raw_id)
-            )
-            affected = cursor.rowcount
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    UPDATE UserPreferences
+                    SET expiry_alert_days = %s,
+                        preferred_sort_order = %s,
+                        default_mass_unit_id = %s,
+                        default_volume_unit_id = %s
+                    WHERE user_id = %s
+                    """,
+                    (days, sort_order, default_mass_unit_id, default_volume_unit_id, raw_id),
+                )
+                affected = cursor.rowcount
+        except Exception as exc:
+            if _is_fk_error(exc):
+                raise ValidationError(
+                    "Selected default measurement unit does not exist.",
+                    field_errors={"default_mass_unit_id": "Choose a valid measurement unit."},
+                ) from exc
+            raise
 
         reloaded = PreferenceRepository.get_for_user(connection, user_id)
         if affected == 0 and reloaded is None:
@@ -139,6 +182,8 @@ class PreferenceRepository:
             user_id,
             expiry_alert_days=DEFAULT_EXPIRY_ALERT_DAYS,
             preferred_sort_order=DEFAULT_SORT_ORDER,
+            default_mass_unit_id=None,
+            default_volume_unit_id=None,
         )
         PreferenceRepository.replace_tags(connection, user_id, ())
         reloaded = PreferenceRepository.get_for_user(connection, user_id)

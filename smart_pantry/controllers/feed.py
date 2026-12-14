@@ -66,6 +66,10 @@ def _post_json(post):
         "like_count": post.like_count,
         "comment_count": post.comment_count,
         "liked": post.liked_by_viewer,
+        "bookmarked": post.bookmarked_by_viewer,
+        "recipe_saved": post.recipe_saved_by_viewer,
+        "pantry_ready": post.pantry_ready,
+        "pantry_missing_count": post.pantry_missing_count,
         "created_at": post.created_at.isoformat(),
     }
 
@@ -117,18 +121,28 @@ def _post_url(post_id, anchor=None):
 @login_required
 def index():
     user = _user()
-    mine = request.args.get("mine") == "1"
+    tab = (request.args.get("tab") or "").strip().lower()
+    mine = request.args.get("mine") == "1" or tab == "mine"
+    following = tab == "following"
+    bookmarked = tab == "bookmarks"
     try:
         page = max(1, int(request.args.get("page", "1")))
     except ValueError:
         page = 1
-    posts = FeedService.list_feed(user.user_id, mine=mine, page=page)
+    feed_kwargs = {"mine": mine, "page": page}
+    if following:
+        feed_kwargs["following"] = True
+    if bookmarked:
+        feed_kwargs["bookmarked"] = True
+    posts = FeedService.list_feed(user.user_id, **feed_kwargs)
     if wants_json_response():
         return jsonify({"posts": [_post_json(post) for post in posts], "page": page})
     return render_template(
         "feed/index.html",
         posts=posts,
         mine=mine,
+        following=following,
+        bookmarked=bookmarked,
         page=page,
         max_images=MAX_IMAGES_PER_POST,
         **FeedService.form_choices(user.user_id),

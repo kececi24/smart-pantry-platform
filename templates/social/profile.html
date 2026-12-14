@@ -1,0 +1,71 @@
+{% extends "layout.html" %}
+{% from "_form_macros.html" import csrf_field %}
+{% block title %}{{ profile.full_name }} | Member Profile{% endblock %}
+{% block content %}
+<section class="section">
+  <div class="container is-max-desktop">
+    <div class="box mb-5">
+      <div class="level">
+        <div class="level-left">
+          <div>
+            <h1 class="title is-3 mb-1">
+              {{ profile.full_name }}
+              {% if profile.username %}<span class="is-size-5 has-text-grey">@{{ profile.username }}</span>{% endif %}
+            </h1>
+            {% if profile.bio %}
+              <p class="mt-2 mb-2">{{ profile.bio }}</p>
+            {% endif %}
+            <p class="is-size-7 has-text-grey">
+              <strong>{{ followers_count }}</strong> follower{{ '' if followers_count == 1 else 's' }} ·
+              <strong>{{ following_count }}</strong> following ·
+              Member since {{ profile.created_at.strftime('%Y-%m-%d') if profile.created_at else '—' }}
+            </p>
+          </div>
+        </div>
+        <div class="level-right">
+          {% if viewer and viewer.user_id != profile.user_id %}
+            <form method="post" action="{{ url_for('social.toggle_follow', user_id=profile.user_id) }}">
+              {{ csrf_field() }}
+              <input type="hidden" name="follow" value="{{ 0 if is_following else 1 }}">
+              <button class="button {{ 'is-light' if is_following else 'button-primary' }}" type="submit">
+                {{ 'Following' if is_following else 'Follow' }}
+              </button>
+            </form>
+          {% elif viewer and viewer.user_id == profile.user_id %}
+            <a class="button is-light" href="{{ url_for('auth.account') }}">Edit profile</a>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+
+    <div class="columns is-variable is-5">
+      <div class="column is-7">
+        <h2 class="title is-5">Cooking feed posts</h2>
+        {% for post in posts %}
+          {% include "feed/_card.html" %}
+        {% else %}
+          <div class="notification is-info is-light">No public cooking posts yet.</div>
+        {% endfor %}
+      </div>
+
+      <div class="column is-5">
+        <h2 class="title is-5">Published recipes</h2>
+        {% for r in recipes %}
+          <article class="box mb-3">
+            <h3 class="title is-6 mb-1">
+              <a href="{{ url_for('recipes.detail', recipe_id=r.recipe_id) }}">{{ r.title }}</a>
+            </h3>
+            <p class="is-size-7 has-text-grey">
+              {{ r.base_servings }} servings
+              {% if r.prep_time_in_minutes %}· Prep {{ r.prep_time_in_minutes }} min{% endif %}
+              {% if r.cook_time_in_minutes %}· Cook {{ r.cook_time_in_minutes }} min{% endif %}
+            </p>
+          </article>
+        {% else %}
+          <div class="notification is-info is-light">No published recipes yet.</div>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}

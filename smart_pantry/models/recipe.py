@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import re
 import uuid
 from typing import Sequence
 
@@ -37,6 +38,12 @@ class Recipe:
     moderation_reason: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    parent_recipe_id: int | None = None
+    slug: str | None = None
+    cover_image_url: str | None = None
+    cook_time_in_minutes: int | None = None
+    moderated_by: uuid.UUID | None = None
+    moderated_at: datetime | None = None
 
     @property
     def is_published(self) -> bool:
@@ -152,6 +159,27 @@ def validate_prep_time(value: object) -> int | None:
             field_errors={"prep_time_in_minutes": "Enter a value between 1 and 65535."},
         )
     return value
+
+
+def validate_cook_time(value: object) -> int | None:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValidationError(
+            "Cook time must be a whole number of minutes.",
+            field_errors={"cook_time_in_minutes": "Enter a whole number of minutes."},
+        )
+    if value <= 0 or value > MAX_SMALLINT:
+        raise ValidationError(
+            "Cook time must be between 1 and 65535 minutes.",
+            field_errors={"cook_time_in_minutes": "Enter a value between 1 and 65535."},
+        )
+    return value
+
+
+def recipe_slug(title: str, recipe_id: int) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "recipe"
+    return f"{base[:150]}-{recipe_id}"
 
 
 def validate_instructions(instructions: str | None) -> str | None:

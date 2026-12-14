@@ -1,6 +1,6 @@
 # Extended ER Diagram & Relational Design Notes
 
-> **Status:** Design draft incorporating TA review feedback (enriched catalog/pantry lineage, 1NF allergen/dietary normalization, and the main-menu cooking feed). Existing migrations (`001`–`002`) cover the 14 baseline Milestone 2 tables; additions below will be introduced via later numbered migrations.
+> **Status:** Implemented across migrations `001`–`008` covering all 24 domain tables (the 14 baseline Milestone 2 tables plus the 10 Extended ER / Cooking Feed tables: `FeedPosts`, `FeedPostImages`, `FeedPostLikes`, `FeedPostComments`, `Allergens`, `IngredientAllergens`, `IngredientDietaryTags`, `UserFollows`, `SavedRecipes`, and `FeedPostBookmarks`).
 
 ```mermaid
 erDiagram

@@ -11,6 +11,7 @@ Rules enforced here (the database cannot express them):
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 import uuid
 
@@ -88,27 +89,58 @@ def _free_display_order(images) -> int:
     raise ConflictError(f"A post can have at most {MAX_IMAGES_PER_POST} images.")
 
 
+def _attach_pantry_match(conn, viewer_id, posts: list[FeedPost]) -> list[FeedPost]:
+    recipe_ids = [p.recipe_id for p in posts if p.recipe_id is not None and p.recipe_title is not None]
+    if not recipe_ids:
+        return posts
+    readiness = Repo.pantry_readiness_for_recipes(conn, viewer_id, recipe_ids)
+    enriched: list[FeedPost] = []
+    for post in posts:
+        if post.recipe_id is not None and post.recipe_id in readiness:
+            ready, missing = readiness[post.recipe_id]
+            enriched.append(
+                replace(post, pantry_ready=ready, pantry_missing_count=missing)
+            )
+        else:
+            enriched.append(post)
+    return enriched
+
+
 class FeedService:
     # ----- reading -----
 
     @staticmethod
-    def list_feed(viewer_id, *, mine=False, page=1, per_page=20, connection=None):
+    def list_feed(
+        viewer_id,
+        *,
+        mine=False,
+        following=False,
+        bookmarked=False,
+        page=1,
+        per_page=20,
+        connection=None,
+    ):
         conn = connection or get_db()
         safe_page = max(1, int(page))
-        return Repo.list_visible_posts(
-            conn,
-            viewer_id,
-            author_id=viewer_id if mine else None,
-            limit=per_page,
-            offset=(safe_page - 1) * per_page,
-        )
+        kwargs = {
+            "author_id": viewer_id if mine else None,
+            "limit": per_page,
+            "offset": (safe_page - 1) * per_page,
+        }
+        if following:
+            kwargs["following_only"] = True
+        if bookmarked:
+            kwargs["bookmarked_only"] = True
+        posts = Repo.list_visible_posts(conn, viewer_id, **kwargs)
+        return _attach_pantry_match(conn, viewer_id, posts)
 
     @staticmethod
     def get_post(viewer_id, post_id, *, connection=None) -> FeedPostDetail:
         conn = connection or get_db()
         post = _visible_post(conn, viewer_id, post_id)
+        enriched = _attach_pantry_match(conn, viewer_id, [post])[0]
         return FeedPostDetail(
-            post=post,
+            post=enriched,
             images=Repo.images_for_post(conn, post_id),
             comments=build_comment_tree(Repo.comments_for_post(conn, post_id)),
         )

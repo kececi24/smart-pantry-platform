@@ -30,9 +30,16 @@
           </div>
           <div class="column">
             <div class="field">
-              <label class="label" for="recipe-prep">Preparation time (minutes, optional)</label>
+              <label class="label" for="recipe-prep">Prep time (min)</label>
               <input class="input" id="recipe-prep" name="prep_time_in_minutes" type="number" min="1" value="{{ form.prep_time_in_minutes|default('', true) }}">
               {{ field_error(field_errors, 'prep_time_in_minutes', 'recipe-prep-error') }}
+            </div>
+          </div>
+          <div class="column">
+            <div class="field">
+              <label class="label" for="recipe-cook">Cook time (min)</label>
+              <input class="input" id="recipe-cook" name="cook_time_in_minutes" type="number" min="1" value="{{ form.cook_time_in_minutes|default('', true) }}">
+              {{ field_error(field_errors, 'cook_time_in_minutes', 'recipe-cook-error') }}
             </div>
           </div>
         </div>

@@ -17,11 +17,16 @@
           </div>
         </div>
         <div class="level-right">
-          {% if account.role == 'admin' %}
-            <a class="button is-link is-light" href="{{ url_for('admin.users_index') }}">
-              Manage accounts
+          <div class="buttons">
+            <a class="button is-light" href="{{ url_for('social.profile', user_id=account.user_id) }}">
+              Public profile
             </a>
-          {% endif %}
+            {% if account.role == 'admin' %}
+              <a class="button is-link is-light" href="{{ url_for('admin.users_index') }}">
+                Manage accounts
+              </a>
+            {% endif %}
+          </div>
         </div>
       </div>
 
@@ -71,6 +76,40 @@
                 </div>
                 {% if active_section == 'profile' %}
                   {{ field_error(field_errors, 'email', 'profile-email-error') }}
+                {% endif %}
+              </div>
+
+              <div class="field">
+                <label class="label" for="profile-username">Username (optional)</label>
+                <div class="control">
+                  <input
+                    id="profile-username"
+                    name="username"
+                    type="text"
+                    maxlength="40"
+                    value="{{ profile_form.username|default('', true) }}"
+                    placeholder="e.g. chef_mert"
+                    class="input {% if active_section == 'profile' and field_errors.get('username') %}is-danger{% endif %}"
+                  >
+                </div>
+                {% if active_section == 'profile' %}
+                  {{ field_error(field_errors, 'username', 'profile-username-error') }}
+                {% endif %}
+              </div>
+
+              <div class="field">
+                <label class="label" for="profile-bio">Bio (optional)</label>
+                <div class="control">
+                  <textarea
+                    id="profile-bio"
+                    name="bio"
+                    maxlength="300"
+                    rows="2"
+                    class="textarea {% if active_section == 'profile' and field_errors.get('bio') %}is-danger{% endif %}"
+                  >{{ profile_form.bio|default('', true) }}</textarea>
+                </div>
+                {% if active_section == 'profile' %}
+                  {{ field_error(field_errors, 'bio', 'profile-bio-error') }}
                 {% endif %}
               </div>
 
@@ -222,6 +261,41 @@
                   </div>
                 </div>
               </div>
+
+              {% if unit_defaults and (unit_defaults.mass or unit_defaults.volume) %}
+                <div class="columns">
+                  <div class="column is-6">
+                    <div class="field">
+                      <label class="label" for="pref-mass-unit">Preferred mass unit (optional)</label>
+                      <div class="select is-fullwidth">
+                        <select id="pref-mass-unit" name="default_mass_unit_id">
+                          <option value="">Ingredient default</option>
+                          {% for u in unit_defaults.mass %}
+                            <option value="{{ u.unit_id }}" {% if prefs_form.default_mass_unit_id == u.unit_id %}selected{% endif %}>
+                              {{ u.symbol }} — {{ u.full_name }}
+                            </option>
+                          {% endfor %}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="column is-6">
+                    <div class="field">
+                      <label class="label" for="pref-volume-unit">Preferred volume unit (optional)</label>
+                      <div class="select is-fullwidth">
+                        <select id="pref-volume-unit" name="default_volume_unit_id">
+                          <option value="">Ingredient default</option>
+                          {% for u in unit_defaults.volume %}
+                            <option value="{{ u.unit_id }}" {% if prefs_form.default_volume_unit_id == u.unit_id %}selected{% endif %}>
+                              {{ u.symbol }} — {{ u.full_name }}
+                            </option>
+                          {% endfor %}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              {% endif %}
 
               <fieldset class="field">
                 <legend class="label">Dietary tags</legend>

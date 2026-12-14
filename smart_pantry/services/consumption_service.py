@@ -466,6 +466,25 @@ class ConsumptionService:
             ConsumptionRepository.delete_event(conn, user_id, checked_event_id)
 
     @staticmethod
+    def get_owned_event(
+        user_id: uuid.UUID,
+        event_id: int,
+        *,
+        connection=None,
+    ) -> ConsumptionEvent:
+        checked_event_id = validate_positive_id(event_id, field_name="event_id")
+        conn = connection or get_db()
+        event = ConsumptionRepository.get_owned_event(conn, user_id, checked_event_id)
+        if event is None:
+            raise NotFoundError("Consumption event not found.")
+        return event
+
+    @staticmethod
+    def form_choices(user_id: uuid.UUID, *, connection=None) -> dict[str, list[dict]]:
+        conn = connection or get_db()
+        return ConsumptionRepository.form_choices(conn, user_id)
+
+    @staticmethod
     def history_for_user(
         user_id: uuid.UUID,
         *,

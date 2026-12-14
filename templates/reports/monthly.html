@@ -1,0 +1,115 @@
+{% extends "layout.html" %}
+{% block title %}Monthly Consumption Report{% endblock %}
+{% block content %}
+<section class="section">
+  <div class="container is-max-desktop">
+    <div class="level mb-4">
+      <div class="level-left">
+        <div>
+          <p class="eyebrow-text">Analytics</p>
+          <h1 class="title is-3">Monthly Report ({{ '%04d-%02d'|format(report.year, report.month) }})</h1>
+          <p class="subtitle is-6">Total ingredient quantities converted to canonical default units plus most-cooked recipes (Q-06).</p>
+        </div>
+      </div>
+      <div class="level-right">
+        <a class="button is-link is-light" href="{{ url_for('consumption.index') }}">Log &amp; history</a>
+      </div>
+    </div>
+
+    <div class="tabs mb-5">
+      <ul>
+        <li><a href="{{ url_for('consumption.index') }}">Consumption log</a></li>
+        <li class="is-active"><a href="{{ url_for('reports.monthly') }}">Monthly report</a></li>
+      </ul>
+    </div>
+
+    <form class="box filter-panel mb-5" method="get" action="{{ url_for('reports.monthly') }}">
+      <div class="columns is-vcentered">
+        <div class="column is-4">
+          <label class="label is-small" for="report-year">Year</label>
+          <input class="input" id="report-year" name="year" type="number" min="2000" max="2100" value="{{ report.year }}">
+        </div>
+        <div class="column is-4">
+          <label class="label is-small" for="report-month">Month</label>
+          <div class="select is-fullwidth">
+            <select id="report-month" name="month">
+              {% for m in range(1, 13) %}
+                <option value="{{ m }}" {% if m == report.month %}selected{% endif %}>{{ '%02d'|format(m) }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+        <div class="column is-4">
+          <label class="label is-small">&nbsp;</label>
+          <button class="button button-primary" type="submit">Load month</button>
+        </div>
+      </div>
+    </form>
+
+    <div class="columns mb-5">
+      <div class="column">
+        <div class="box has-text-centered">
+          <p class="heading">Total events</p>
+          <p class="title is-3">{{ report.event_counts.total }}</p>
+        </div>
+      </div>
+      <div class="column">
+        <div class="box has-text-centered">
+          <p class="heading">Cooking sessions</p>
+          <p class="title is-3">{{ report.event_counts.cooking }}</p>
+        </div>
+      </div>
+      <div class="column">
+        <div class="box has-text-centered">
+          <p class="heading">Direct usage</p>
+          <p class="title is-3">{{ report.event_counts.direct }}</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="columns is-variable is-5">
+      <div class="column is-7">
+        <div class="box">
+          <h2 class="title is-5">Ingredient consumption totals</h2>
+          {% if report.ingredient_totals %}
+            <table class="table is-fullwidth is-striped">
+              <thead><tr><th>Ingredient</th><th class="has-text-right">Total consumed</th></tr></thead>
+              <tbody>
+                {% for item in report.ingredient_totals %}
+                  <tr>
+                    <td>{{ item.ingredient_name }}</td>
+                    <td class="has-text-right"><strong>{{ format_quantity(item.quantity) }} {{ item.unit_symbol }}</strong></td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          {% else %}
+            <p class="has-text-grey">No ingredient deductions recorded for this month.</p>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="column is-5">
+        <div class="box">
+          <h2 class="title is-5">Most-cooked recipes</h2>
+          {% if report.most_cooked_recipes %}
+            <table class="table is-fullwidth is-striped">
+              <thead><tr><th>Recipe</th><th class="has-text-right">Times cooked</th></tr></thead>
+              <tbody>
+                {% for rec in report.most_cooked_recipes %}
+                  <tr>
+                    <td><a href="{{ url_for('recipes.detail', recipe_id=rec.recipe_id) }}">{{ rec.recipe_title }}</a></td>
+                    <td class="has-text-right"><span class="tag is-success is-light">{{ rec.cook_count }}</span></td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          {% else %}
+            <p class="has-text-grey">No recipes cooked this month.</p>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}

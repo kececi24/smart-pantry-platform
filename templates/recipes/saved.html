@@ -1,0 +1,47 @@
+{% extends "layout.html" %}
+{% from "_form_macros.html" import csrf_field %}
+{% block title %}Saved Recipes{% endblock %}
+{% block content %}
+<section class="section">
+  <div class="container is-max-desktop">
+    <div class="level mb-4">
+      <div class="level-left">
+        <div>
+          <p class="eyebrow-text">Personal Cookbook</p>
+          <h1 class="title is-3">Saved Recipes</h1>
+          <p class="subtitle is-6">Recipes you bookmarked from the catalog or cooking feed.</p>
+        </div>
+      </div>
+      <div class="level-right">
+        <a class="button is-light" href="{{ url_for('recipes.index') }}">Browse catalog</a>
+      </div>
+    </div>
+
+    {% if recipes %}
+      <div class="columns is-multiline">
+        {% for recipe in recipes %}
+          <div class="column is-one-third-desktop is-half-tablet is-full-mobile">
+            <article class="box recipe-card">
+              <h2 class="title is-5">
+                <a href="{{ url_for('recipes.detail', recipe_id=recipe.recipe_id) }}">{{ recipe.title }}</a>
+              </h2>
+              <p class="subtitle is-7">
+                {% if recipe.prep_time_in_minutes %}<span class="tag is-info">{{ recipe.prep_time_in_minutes }} min</span>{% endif %}
+                <span class="tag">{{ recipe.base_servings }} servings</span>
+              </p>
+              <form method="post" action="{{ url_for('recipes.toggle_save', recipe_id=recipe.recipe_id) }}">
+                {{ csrf_field() }}
+                <input type="hidden" name="saved" value="0">
+                <input type="hidden" name="next" value="{{ url_for('recipes.saved') }}">
+                <button class="button is-small is-danger is-light" type="submit">Remove</button>
+              </form>
+            </article>
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="notification is-info is-light">You haven't saved any recipes yet.</div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

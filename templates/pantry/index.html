@@ -279,18 +279,57 @@
               <tr>
                 <td>
                   <strong>{{ lot.ingredient_name }}</strong>
-                  <div class="is-size-7 has-text-grey">{{ lot.ingredient_category }}</div>
+                  <div class="is-size-7 has-text-grey">
+                    {{ lot.ingredient_category }}
+                    {% if lot.brand %}· {{ lot.brand }}{% endif %}
+                    {% if lot.condition_state and lot.condition_state != 'unopened' %}· {{ lot.condition_state|capitalize }}{% endif %}
+                    {% if lot.parent_pantry_item_id %}· Split from #{{ lot.parent_pantry_item_id }}{% endif %}
+                  </div>
                 </td>
                 <td>
                   <strong>{{ format_quantity(lot.remaining_quantity) }}</strong>
                   <span class="has-text-grey">/ {{ format_quantity(lot.initial_quantity) }} {{ lot.unit_symbol }}</span>
+                  <div class="is-size-7 has-text-grey">{{ ((lot.effective_fill_ratio) * 100)|round|int }}% remaining</div>
                 </td>
-                <td>{{ lot.storage_location }}</td>
+                <td>
+                  {{ lot.storage_location }}
+                  {% if lot.storage_location_type %}
+                    <div class="is-size-7 has-text-grey">{{ lot.storage_location_type|capitalize }}</div>
+                  {% endif %}
+                </td>
                 <td>{{ lot.expiration_date.isoformat() if lot.expiration_date else 'Unknown' }}</td>
                 <td>{{ status_tag(lot.status) }}</td>
                 <td class="has-text-right">
                   <div class="buttons is-right are-small">
                     <a class="button is-light" href="{{ url_for('pantry.edit', pantry_item_id=lot.pantry_item_id) }}">Edit</a>
+                    {% if lot.remaining_quantity > 0 %}
+                      <details class="is-inline-block">
+                        <summary class="button is-info is-light is-small">Split</summary>
+                        <form class="box mt-2 has-text-left" method="post" action="{{ url_for('pantry.split', pantry_item_id=lot.pantry_item_id) }}">
+                          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                          <div class="field">
+                            <label class="label is-small">Split qty ({{ lot.unit_symbol }})</label>
+                            <input class="input is-small" type="text" inputmode="decimal" name="quantity" required placeholder="< {{ format_quantity(lot.remaining_quantity) }}">
+                          </div>
+                          <div class="field">
+                            <label class="label is-small">Destination</label>
+                            <input class="input is-small" type="text" name="storage_location" required placeholder="e.g. Freezer">
+                          </div>
+                          <div class="field">
+                            <label class="label is-small">Condition</label>
+                            <div class="select is-small is-fullwidth">
+                              <select name="condition_state">
+                                <option value="opened">Opened</option>
+                                <option value="frozen">Frozen</option>
+                                <option value="cooked">Cooked</option>
+                                <option value="unopened">Unopened</option>
+                              </select>
+                            </div>
+                          </div>
+                          <button class="button is-primary is-small is-fullwidth" type="submit">Create split lot</button>
+                        </form>
+                      </details>
+                    {% endif %}
                     {% if lot.can_delete %}
                       <form method="post" action="{{ url_for('pantry.delete', pantry_item_id=lot.pantry_item_id) }}" onsubmit="return confirm('Delete this depleted pantry lot?');">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

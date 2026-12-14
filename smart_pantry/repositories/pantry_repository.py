@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 import uuid
 
-from smart_pantry.core.errors import ValidationError
+from smart_pantry.core.errors import ConflictError, ValidationError
 from smart_pantry.core.identifiers import uuid_from_db, uuid_to_db
 from smart_pantry.models.pantry import (
     DEFAULT_EXPIRY_ALERT_DAYS,
@@ -17,6 +17,7 @@ from smart_pantry.models.pantry import (
     InventoryStatusCounts,
     PantryLot,
     PantryLotCommand,
+    SplitLotCommand,
     classify_lot_status,
 )
 
@@ -58,6 +59,48 @@ def _coerce_date(value) -> date | None:
     return date.fromisoformat(str(value))
 
 
+def _coerce_decimal(value) -> Decimal | None:
+    return Decimal(str(value)) if value is not None else None
+
+
+_PANTRY_SELECT_COLUMNS = """
+    p.pantry_item_id,
+    p.user_id,
+    p.ingredient_id,
+    p.unit_id,
+    p.parent_pantry_item_id,
+    p.source_recipe_id,
+    p.lot_code,
+    p.barcode,
+    p.brand,
+    p.initial_quantity,
+    p.remaining_quantity,
+    p.fill_ratio,
+    p.storage_location,
+    p.storage_location_type,
+    p.purchase_date,
+    p.expiration_date,
+    p.acquisition_type,
+    p.condition_state,
+    p.unit_cost,
+    p.currency,
+    p.purchased_from,
+    p.notes,
+    p.created_at,
+    p.updated_at,
+    i.name AS ingredient_name,
+    i.category AS ingredient_category,
+    i.default_unit_id,
+    du.symbol AS default_unit_symbol,
+    u.symbol AS unit_symbol,
+    u.full_name AS unit_full_name,
+    u.measurement_type,
+    u.base_multiplier,
+    (SELECT COUNT(*) FROM ConsumptionItems ci WHERE ci.pantry_item_id = p.pantry_item_id) AS consumption_ref_count,
+    (SELECT COUNT(*) FROM ShoppingListItems sli WHERE sli.purchased_pantry_item_id = p.pantry_item_id) AS purchase_ref_count
+"""
+
+
 def _row_to_pantry_lot(
     row: dict,
     *,
@@ -66,7 +109,6 @@ def _row_to_pantry_lot(
 ) -> PantryLot:
     remaining = Decimal(str(row["remaining_quantity"]))
     expiration = _coerce_date(row.get("expiration_date"))
-    raw_multiplier = row.get("base_multiplier")
     return PantryLot(
         pantry_item_id=int(row["pantry_item_id"]),
         user_id=uuid_from_db(bytes(row["user_id"])),
@@ -83,9 +125,7 @@ def _row_to_pantry_lot(
         unit_symbol=str(row.get("unit_symbol") or ""),
         unit_full_name=str(row.get("unit_full_name") or ""),
         measurement_type=str(row.get("measurement_type") or ""),
-        base_multiplier=(
-            Decimal(str(raw_multiplier)) if raw_multiplier is not None else None
-        ),
+        base_multiplier=_coerce_decimal(row.get("base_multiplier")),
         default_unit_id=(
             int(row["default_unit_id"])
             if row.get("default_unit_id") is not None
@@ -100,6 +140,28 @@ def _row_to_pantry_lot(
         ),
         consumption_ref_count=int(row.get("consumption_ref_count", 0)),
         purchase_ref_count=int(row.get("purchase_ref_count", 0)),
+        parent_pantry_item_id=(
+            int(row["parent_pantry_item_id"])
+            if row.get("parent_pantry_item_id") is not None
+            else None
+        ),
+        source_recipe_id=(
+            int(row["source_recipe_id"])
+            if row.get("source_recipe_id") is not None
+            else None
+        ),
+        lot_code=row.get("lot_code"),
+        barcode=row.get("barcode"),
+        brand=row.get("brand"),
+        fill_ratio=_coerce_decimal(row.get("fill_ratio")),
+        storage_location_type=row.get("storage_location_type"),
+        purchase_date=_coerce_date(row.get("purchase_date")),
+        acquisition_type=str(row.get("acquisition_type") or "purchased"),
+        condition_state=str(row.get("condition_state") or "unopened"),
+        unit_cost=_coerce_decimal(row.get("unit_cost")),
+        currency=row.get("currency"),
+        purchased_from=row.get("purchased_from"),
+        notes=row.get("notes"),
     )
 
 
@@ -263,27 +325,7 @@ class PantryRepository:
         """
         # Deferred join limits correlated reference-count subqueries to <= per_page rows.
         data_sql = f"""
-            SELECT
-                p.pantry_item_id,
-                p.user_id,
-                p.ingredient_id,
-                p.unit_id,
-                p.initial_quantity,
-                p.remaining_quantity,
-                p.storage_location,
-                p.expiration_date,
-                p.created_at,
-                p.updated_at,
-                i.name AS ingredient_name,
-                i.category AS ingredient_category,
-                i.default_unit_id,
-                du.symbol AS default_unit_symbol,
-                u.symbol AS unit_symbol,
-                u.full_name AS unit_full_name,
-                u.measurement_type,
-                u.base_multiplier,
-                (SELECT COUNT(*) FROM ConsumptionItems ci WHERE ci.pantry_item_id = p.pantry_item_id) AS consumption_ref_count,
-                (SELECT COUNT(*) FROM ShoppingListItems sli WHERE sli.purchased_pantry_item_id = p.pantry_item_id) AS purchase_ref_count
+            SELECT {_PANTRY_SELECT_COLUMNS}
             FROM (
                 SELECT p.pantry_item_id
                 FROM PantryItems p
@@ -561,28 +603,8 @@ class PantryRepository:
     ) -> PantryLot | None:
         with connection.cursor() as cursor:
             cursor.execute(
-                """
-                SELECT
-                    p.pantry_item_id,
-                    p.user_id,
-                    p.ingredient_id,
-                    p.unit_id,
-                    p.initial_quantity,
-                    p.remaining_quantity,
-                    p.storage_location,
-                    p.expiration_date,
-                    p.created_at,
-                    p.updated_at,
-                    i.name AS ingredient_name,
-                    i.category AS ingredient_category,
-                    i.default_unit_id,
-                    du.symbol AS default_unit_symbol,
-                    u.symbol AS unit_symbol,
-                    u.full_name AS unit_full_name,
-                    u.measurement_type,
-                    u.base_multiplier,
-                    (SELECT COUNT(*) FROM ConsumptionItems ci WHERE ci.pantry_item_id = p.pantry_item_id) AS consumption_ref_count,
-                    (SELECT COUNT(*) FROM ShoppingListItems sli WHERE sli.purchased_pantry_item_id = p.pantry_item_id) AS purchase_ref_count
+                f"""
+                SELECT {_PANTRY_SELECT_COLUMNS}
                 FROM PantryItems p
                 INNER JOIN Ingredients i ON i.ingredient_id = p.ingredient_id
                 INNER JOIN Units u ON u.unit_id = p.unit_id
@@ -596,6 +618,35 @@ class PantryRepository:
             return None
         return _row_to_pantry_lot(
             row,
+            reference_date=reference_date,
+            expiry_alert_days=expiry_alert_days,
+        )
+
+    def lock_owned(
+        self,
+        connection,
+        user_id: uuid.UUID,
+        pantry_item_id: int,
+        *,
+        reference_date: date | None = None,
+        expiry_alert_days: int = DEFAULT_EXPIRY_ALERT_DAYS,
+    ) -> PantryLot | None:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT pantry_item_id
+                FROM PantryItems
+                WHERE pantry_item_id = %s AND user_id = %s
+                FOR UPDATE
+                """,
+                (int(pantry_item_id), uuid_to_db(user_id)),
+            )
+            if not cursor.fetchone():
+                return None
+        return self.get_owned(
+            connection,
+            user_id,
+            pantry_item_id,
             reference_date=reference_date,
             expiry_alert_days=expiry_alert_days,
         )
@@ -650,26 +701,56 @@ class PantryRepository:
                         user_id,
                         ingredient_id,
                         unit_id,
+                        source_recipe_id,
+                        lot_code,
+                        barcode,
+                        brand,
                         initial_quantity,
                         remaining_quantity,
                         storage_location,
-                        expiration_date
+                        storage_location_type,
+                        purchase_date,
+                        expiration_date,
+                        acquisition_type,
+                        condition_state,
+                        unit_cost,
+                        currency,
+                        purchased_from,
+                        notes
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         uuid_to_db(user_id),
                         command.ingredient_id,
                         command.unit_id,
+                        command.source_recipe_id,
+                        command.lot_code,
+                        command.barcode,
+                        command.brand,
                         command.initial_quantity,
                         command.remaining_quantity,
                         command.storage_location,
+                        command.storage_location_type,
+                        command.purchase_date,
                         command.expiration_date,
+                        command.acquisition_type,
+                        command.condition_state,
+                        command.unit_cost,
+                        command.currency,
+                        command.purchased_from,
+                        command.notes,
                     ),
                 )
                 lot_id = int(cursor.lastrowid)
         except Exception as exc:
-            if _mysql_error_code(exc) in {1452, 3819, 4025}:
+            code = _mysql_error_code(exc)
+            if code == 1062:
+                raise ConflictError(
+                    "A pantry lot with that lot code already exists.",
+                    field_errors={"lot_code": "This lot code is already in use in your pantry."},
+                ) from exc
+            if code in {1452, 3819, 4025}:
                 raise ValidationError(
                     "Pantry lot violates ingredient, unit, or quantity constraints."
                 ) from exc
@@ -702,19 +783,43 @@ class PantryRepository:
                     UPDATE PantryItems
                     SET ingredient_id = %s,
                         unit_id = %s,
+                        source_recipe_id = %s,
+                        lot_code = %s,
+                        barcode = %s,
+                        brand = %s,
                         initial_quantity = %s,
                         remaining_quantity = %s,
                         storage_location = %s,
-                        expiration_date = %s
+                        storage_location_type = %s,
+                        purchase_date = %s,
+                        expiration_date = %s,
+                        acquisition_type = %s,
+                        condition_state = %s,
+                        unit_cost = %s,
+                        currency = %s,
+                        purchased_from = %s,
+                        notes = %s
                     WHERE pantry_item_id = %s AND user_id = %s
                     """,
                     (
                         command.ingredient_id,
                         command.unit_id,
+                        command.source_recipe_id,
+                        command.lot_code,
+                        command.barcode,
+                        command.brand,
                         command.initial_quantity,
                         command.remaining_quantity,
                         command.storage_location,
+                        command.storage_location_type,
+                        command.purchase_date,
                         command.expiration_date,
+                        command.acquisition_type,
+                        command.condition_state,
+                        command.unit_cost,
+                        command.currency,
+                        command.purchased_from,
+                        command.notes,
                         int(pantry_item_id),
                         uuid_to_db(user_id),
                     ),
@@ -730,7 +835,13 @@ class PantryRepository:
                     if existing is None:
                         return None
         except Exception as exc:
-            if _mysql_error_code(exc) in {1452, 3819, 4025}:
+            code = _mysql_error_code(exc)
+            if code == 1062:
+                raise ConflictError(
+                    "A pantry lot with that lot code already exists.",
+                    field_errors={"lot_code": "This lot code is already in use in your pantry."},
+                ) from exc
+            if code in {1452, 3819, 4025}:
                 raise ValidationError(
                     "Updated pantry lot violates ingredient, unit, or quantity constraints."
                 ) from exc
@@ -743,6 +854,118 @@ class PantryRepository:
             reference_date=reference_date,
             expiry_alert_days=expiry_alert_days,
         )
+
+    def split_owned_lot(
+        self,
+        connection,
+        user_id: uuid.UUID,
+        parent_lot: PantryLot,
+        command: SplitLotCommand,
+        *,
+        reference_date: date | None = None,
+        expiry_alert_days: int = DEFAULT_EXPIRY_ALERT_DAYS,
+    ) -> tuple[PantryLot, PantryLot]:
+        user_bytes = uuid_to_db(user_id)
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    UPDATE PantryItems
+                    SET remaining_quantity = remaining_quantity - %s
+                    WHERE pantry_item_id = %s
+                      AND user_id = %s
+                      AND remaining_quantity > %s
+                    """,
+                    (
+                        command.quantity,
+                        parent_lot.pantry_item_id,
+                        user_bytes,
+                        command.quantity,
+                    ),
+                )
+                if cursor.rowcount == 0:
+                    raise ValidationError(
+                        "Split quantity must be less than the remaining quantity.",
+                        field_errors={"quantity": "Split quantity exceeds available balance."},
+                    )
+                cursor.execute(
+                    """
+                    INSERT INTO PantryItems (
+                        user_id,
+                        ingredient_id,
+                        unit_id,
+                        parent_pantry_item_id,
+                        source_recipe_id,
+                        lot_code,
+                        barcode,
+                        brand,
+                        initial_quantity,
+                        remaining_quantity,
+                        storage_location,
+                        storage_location_type,
+                        purchase_date,
+                        expiration_date,
+                        acquisition_type,
+                        condition_state,
+                        unit_cost,
+                        currency,
+                        purchased_from,
+                        notes
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'split', %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        user_bytes,
+                        parent_lot.ingredient_id,
+                        parent_lot.unit_id,
+                        parent_lot.pantry_item_id,
+                        parent_lot.source_recipe_id,
+                        command.lot_code,
+                        parent_lot.barcode,
+                        parent_lot.brand,
+                        command.quantity,
+                        command.quantity,
+                        command.storage_location,
+                        command.storage_location_type or parent_lot.storage_location_type,
+                        parent_lot.purchase_date,
+                        parent_lot.expiration_date,
+                        command.condition_state,
+                        parent_lot.unit_cost,
+                        parent_lot.currency,
+                        parent_lot.purchased_from,
+                        command.notes if command.notes is not None else parent_lot.notes,
+                    ),
+                )
+                child_id = int(cursor.lastrowid)
+        except Exception as exc:
+            code = _mysql_error_code(exc)
+            if code == 1062:
+                raise ConflictError(
+                    "A pantry lot with that lot code already exists.",
+                    field_errors={"lot_code": "This lot code is already in use in your pantry."},
+                ) from exc
+            if code in {1452, 3819, 4025}:
+                raise ValidationError(
+                    "Split lot violates pantry quantity or attribute constraints."
+                ) from exc
+            raise
+
+        updated_parent = self.get_owned(
+            connection,
+            user_id,
+            parent_lot.pantry_item_id,
+            reference_date=reference_date,
+            expiry_alert_days=expiry_alert_days,
+        )
+        created_child = self.get_owned(
+            connection,
+            user_id,
+            child_id,
+            reference_date=reference_date,
+            expiry_alert_days=expiry_alert_days,
+        )
+        assert updated_parent is not None and created_child is not None
+        return updated_parent, created_child
 
     def delete_owned(
         self,

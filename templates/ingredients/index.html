@@ -84,6 +84,44 @@
             </div>
           </div>
         </div>
+
+        {% if allergens %}
+          <div class="column is-6-mobile is-4-tablet">
+            <div class="field">
+              <label class="label is-small" for="catalog-exclude-allergen">Exclude allergen</label>
+              <div class="control">
+                <div class="select is-fullwidth">
+                  <select id="catalog-exclude-allergen" name="exclude_allergen_id">
+                    <option value="">No allergen excluded</option>
+                    {% for allergen in allergens %}
+                      <option value="{{ allergen.allergen_id }}" {% if page_result.exclude_allergen_id == allergen.allergen_id %}selected{% endif %}>
+                        Free of {{ allergen.name }}
+                      </option>
+                    {% endfor %}
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+        {% endif %}
+
+        {% if dietary_tags %}
+          <div class="column is-6-mobile is-4-tablet">
+            <div class="field">
+              <label class="label is-small" for="catalog-dietary-tag">Dietary profile</label>
+              <div class="control">
+                <div class="select is-fullwidth">
+                  <select id="catalog-dietary-tag" name="dietary_tag_id">
+                    <option value="">Any dietary profile</option>
+                    {% for tag in dietary_tags %}
+                      <option value="{{ tag.tag_id }}" {% if page_result.dietary_tag_id == tag.tag_id %}selected{% endif %}>{{ tag.name }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+        {% endif %}
       </div>
 
       <div class="buttons">
@@ -156,12 +194,12 @@
       {% if page_result.total_pages > 1 %}
         <nav class="pagination is-centered mt-5" aria-label="Catalog pagination">
           {% if page_result.page > 1 %}
-            <a class="pagination-previous" href="{{ url_for('ingredients.index', q=page_result.query, category=page_result.category, measurement_type=page_result.measurement_type, sort=page_result.sort, page=page_result.page - 1) }}">Previous</a>
+            <a class="pagination-previous" href="{{ url_for('ingredients.index', q=page_result.query, category=page_result.category, measurement_type=page_result.measurement_type, exclude_allergen_id=page_result.exclude_allergen_id, dietary_tag_id=page_result.dietary_tag_id, sort=page_result.sort, page=page_result.page - 1) }}">Previous</a>
           {% else %}
             <span class="pagination-previous is-disabled">Previous</span>
           {% endif %}
           {% if page_result.page < page_result.total_pages %}
-            <a class="pagination-next" href="{{ url_for('ingredients.index', q=page_result.query, category=page_result.category, measurement_type=page_result.measurement_type, sort=page_result.sort, page=page_result.page + 1) }}">Next</a>
+            <a class="pagination-next" href="{{ url_for('ingredients.index', q=page_result.query, category=page_result.category, measurement_type=page_result.measurement_type, exclude_allergen_id=page_result.exclude_allergen_id, dietary_tag_id=page_result.dietary_tag_id, sort=page_result.sort, page=page_result.page + 1) }}">Next</a>
           {% else %}
             <span class="pagination-next is-disabled">Next</span>
           {% endif %}

@@ -17,6 +17,7 @@ from smart_pantry.models.pantry import (
     InventoryStatusCounts,
     PantryLot,
     PantryLotCommand,
+    SplitLotCommand,
     format_quantity,
 )
 from smart_pantry.repositories.catalog_repository import IngredientRepository, UnitRepository
@@ -378,3 +379,45 @@ class PantryService:
             deleted = self.pantry_repo.delete_owned(conn, user_id, pantry_item_id)
             if not deleted:
                 raise NotFoundError("Pantry lot not found.")
+
+    def split_lot(
+        self,
+        user_id: uuid.UUID,
+        pantry_item_id: int,
+        command: SplitLotCommand,
+        *,
+        reference_date: date | None = None,
+    ) -> tuple[PantryLot, PantryLot]:
+        """Split a portion of an owned pantry lot into a tracked child lot (008)."""
+        today = reference_date or self._date_provider()
+        with transaction(self._conn()) as conn:
+            alert_days = self.pantry_repo.get_user_expiry_alert_days(conn, user_id)
+            lot = self.pantry_repo.lock_owned(
+                conn,
+                user_id,
+                pantry_item_id,
+                reference_date=today,
+                expiry_alert_days=alert_days,
+            )
+            if lot is None:
+                raise NotFoundError("Pantry lot not found.")
+            if lot.remaining_quantity <= Decimal("0"):
+                raise ConflictError("Depleted pantry lots have no remaining stock to split.")
+            if command.quantity >= lot.remaining_quantity:
+                raise ValidationError(
+                    f"Split quantity must be less than the current remaining quantity "
+                    f"({format_quantity(lot.remaining_quantity)} {lot.unit_symbol}).",
+                    field_errors={
+                        "quantity": (
+                            f"Enter less than {format_quantity(lot.remaining_quantity)} {lot.unit_symbol}."
+                        )
+                    },
+                )
+            return self.pantry_repo.split_owned_lot(
+                conn,
+                user_id,
+                lot,
+                command,
+                reference_date=today,
+                expiry_alert_days=alert_days,
+            )

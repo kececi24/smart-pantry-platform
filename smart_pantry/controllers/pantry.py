@@ -15,7 +15,16 @@ from flask import (
 
 from smart_pantry.core.errors import ConflictError, ValidationError, wants_json_response
 from smart_pantry.core.security import current_user, login_required, validate_csrf
-from smart_pantry.models.pantry import LOT_STATUSES, PantryLotCommand, format_quantity
+from smart_pantry.models.pantry import (
+    ALLOWED_ACQUISITION_TYPES,
+    ALLOWED_CONDITION_STATES,
+    ALLOWED_STORAGE_LOCATION_TYPES,
+    LOT_STATUSES,
+    PantryLot,
+    PantryLotCommand,
+    SplitLotCommand,
+    format_quantity,
+)
 from smart_pantry.services.catalog_service import CatalogService
 from smart_pantry.services.pantry_service import PantryService
 
@@ -136,6 +145,78 @@ def summary():
     )
 
 
+def _pantry_form_data(
+    *,
+    payload: dict[str, object] | None = None,
+    lot: PantryLot | None = None,
+    preselected_ingredient: str = "",
+    preselected_unit: str = "",
+) -> dict[str, str]:
+    if payload is not None:
+        return {
+            "ingredient_id": str(payload.get("ingredient_id") or ""),
+            "unit_id": str(payload.get("unit_id") or ""),
+            "initial_quantity": str(payload.get("initial_quantity") or ""),
+            "remaining_quantity": str(payload.get("remaining_quantity") or ""),
+            "storage_location": str(payload.get("storage_location") or ""),
+            "expiration_date": str(payload.get("expiration_date") or ""),
+            "storage_location_type": str(payload.get("storage_location_type") or ""),
+            "brand": str(payload.get("brand") or ""),
+            "barcode": str(payload.get("barcode") or ""),
+            "lot_code": str(payload.get("lot_code") or ""),
+            "purchase_date": str(payload.get("purchase_date") or ""),
+            "acquisition_type": str(payload.get("acquisition_type") or "purchased"),
+            "condition_state": str(payload.get("condition_state") or "unopened"),
+            "unit_cost": str(payload.get("unit_cost") or ""),
+            "currency": str(payload.get("currency") or ""),
+            "purchased_from": str(payload.get("purchased_from") or ""),
+            "notes": str(payload.get("notes") or ""),
+        }
+    if lot is not None:
+        return {
+            "ingredient_id": str(lot.ingredient_id),
+            "unit_id": str(lot.unit_id),
+            "initial_quantity": format_quantity(lot.initial_quantity),
+            "remaining_quantity": format_quantity(lot.remaining_quantity),
+            "storage_location": lot.storage_location,
+            "expiration_date": (
+                lot.expiration_date.isoformat() if lot.expiration_date else ""
+            ),
+            "storage_location_type": lot.storage_location_type or "",
+            "brand": lot.brand or "",
+            "barcode": lot.barcode or "",
+            "lot_code": lot.lot_code or "",
+            "purchase_date": (
+                lot.purchase_date.isoformat() if lot.purchase_date else ""
+            ),
+            "acquisition_type": lot.acquisition_type or "purchased",
+            "condition_state": lot.condition_state or "unopened",
+            "unit_cost": format_quantity(lot.unit_cost) if lot.unit_cost is not None else "",
+            "currency": lot.currency or "",
+            "purchased_from": lot.purchased_from or "",
+            "notes": lot.notes or "",
+        }
+    return {
+        "ingredient_id": preselected_ingredient,
+        "unit_id": preselected_unit,
+        "initial_quantity": "",
+        "remaining_quantity": "",
+        "storage_location": "Pantry",
+        "expiration_date": "",
+        "storage_location_type": "",
+        "brand": "",
+        "barcode": "",
+        "lot_code": "",
+        "purchase_date": "",
+        "acquisition_type": "purchased",
+        "condition_state": "unopened",
+        "unit_cost": "",
+        "currency": "",
+        "purchased_from": "",
+        "notes": "",
+    }
+
+
 @pantry_bp.route("/new", methods=["GET", "POST"])
 @login_required
 def create():
@@ -161,14 +242,13 @@ def create():
             lot=None,
             ingredients=ingredients,
             units=units,
-            form_data={
-                "ingredient_id": preselected_ingredient,
-                "unit_id": preselected_unit,
-                "initial_quantity": "",
-                "remaining_quantity": "",
-                "storage_location": "Pantry",
-                "expiration_date": "",
-            },
+            storage_types=ALLOWED_STORAGE_LOCATION_TYPES,
+            acquisition_types=ALLOWED_ACQUISITION_TYPES,
+            condition_states=ALLOWED_CONDITION_STATES,
+            form_data=_pantry_form_data(
+                preselected_ingredient=preselected_ingredient,
+                preselected_unit=preselected_unit,
+            ),
             field_errors={},
         )
 
@@ -187,14 +267,10 @@ def create():
                 lot=None,
                 ingredients=ingredients,
                 units=units,
-                form_data={
-                    "ingredient_id": str(payload.get("ingredient_id") or ""),
-                    "unit_id": str(payload.get("unit_id") or ""),
-                    "initial_quantity": str(payload.get("initial_quantity") or ""),
-                    "remaining_quantity": str(payload.get("remaining_quantity") or ""),
-                    "storage_location": str(payload.get("storage_location") or ""),
-                    "expiration_date": str(payload.get("expiration_date") or ""),
-                },
+                storage_types=ALLOWED_STORAGE_LOCATION_TYPES,
+                acquisition_types=ALLOWED_ACQUISITION_TYPES,
+                condition_states=ALLOWED_CONDITION_STATES,
+                form_data=_pantry_form_data(payload=payload),
                 field_errors=exc.field_errors,
                 form_error=exc.message,
             ),
@@ -228,16 +304,10 @@ def edit(pantry_item_id: int):
             lot=lot,
             ingredients=ingredients,
             units=units,
-            form_data={
-                "ingredient_id": str(lot.ingredient_id),
-                "unit_id": str(lot.unit_id),
-                "initial_quantity": format_quantity(lot.initial_quantity),
-                "remaining_quantity": format_quantity(lot.remaining_quantity),
-                "storage_location": lot.storage_location,
-                "expiration_date": (
-                    lot.expiration_date.isoformat() if lot.expiration_date else ""
-                ),
-            },
+            storage_types=ALLOWED_STORAGE_LOCATION_TYPES,
+            acquisition_types=ALLOWED_ACQUISITION_TYPES,
+            condition_states=ALLOWED_CONDITION_STATES,
+            form_data=_pantry_form_data(lot=lot),
             field_errors={},
         )
 
@@ -256,14 +326,10 @@ def edit(pantry_item_id: int):
                 lot=lot,
                 ingredients=ingredients,
                 units=units,
-                form_data={
-                    "ingredient_id": str(payload.get("ingredient_id") or ""),
-                    "unit_id": str(payload.get("unit_id") or ""),
-                    "initial_quantity": str(payload.get("initial_quantity") or ""),
-                    "remaining_quantity": str(payload.get("remaining_quantity") or ""),
-                    "storage_location": str(payload.get("storage_location") or ""),
-                    "expiration_date": str(payload.get("expiration_date") or ""),
-                },
+                storage_types=ALLOWED_STORAGE_LOCATION_TYPES,
+                acquisition_types=ALLOWED_ACQUISITION_TYPES,
+                condition_states=ALLOWED_CONDITION_STATES,
+                form_data=_pantry_form_data(payload=payload),
                 field_errors=exc.field_errors,
                 form_error=exc.message,
             ),
@@ -274,6 +340,46 @@ def edit(pantry_item_id: int):
         return jsonify({"lot": updated.to_dict()}), 200
 
     flash(f'Updated pantry lot for "{updated.ingredient_name}".', "success")
+    return redirect(url_for("pantry.index"))
+
+
+@pantry_bp.route("/<int:pantry_item_id>/split", methods=["POST"])
+@login_required
+def split(pantry_item_id: int):
+    """Split part of an owned pantry lot into a tracked child lot."""
+    user = current_user()
+    assert user is not None
+
+    validate_csrf()
+    payload = _request_payload()
+    service = _pantry_service()
+    try:
+        command = SplitLotCommand.from_mapping(payload)
+        parent_lot, child_lot = service.split_lot(
+            user.user_id, pantry_item_id, command
+        )
+    except (ValidationError, ConflictError) as exc:
+        if wants_json_response():
+            raise
+        flash(exc.message, "danger")
+        return redirect(url_for("pantry.index"))
+
+    if wants_json_response():
+        return (
+            jsonify(
+                {
+                    "parent_lot": parent_lot.to_dict(),
+                    "child_lot": child_lot.to_dict(),
+                }
+            ),
+            201,
+        )
+
+    flash(
+        f'Split {format_quantity(child_lot.initial_quantity)} {child_lot.unit_symbol} '
+        f'of "{child_lot.ingredient_name}" to {child_lot.storage_location}.',
+        "success",
+    )
     return redirect(url_for("pantry.index"))
 
 

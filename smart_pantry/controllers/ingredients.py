@@ -16,7 +16,10 @@ from flask import (
 from smart_pantry.core.errors import ConflictError, ValidationError, wants_json_response
 from smart_pantry.core.security import current_user, role_required, validate_csrf
 from smart_pantry.models.pantry import (
+    ALLOWED_ALLERGEN_RELATIONS,
     ALLOWED_MEASUREMENT_TYPES,
+    ALLOWED_STORAGE_LOCATION_TYPES,
+    Ingredient,
     IngredientCommand,
     UnitCommand,
     format_quantity,
@@ -42,6 +45,16 @@ def _parse_page(raw: str | None) -> int:
     return max(1, value)
 
 
+def _parse_optional_int_arg(raw: str | None) -> int | None:
+    if not raw:
+        return None
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
 def _request_payload() -> dict[str, object]:
     if request.is_json:
         body = request.get_json(silent=True)
@@ -49,14 +62,179 @@ def _request_payload() -> dict[str, object]:
     return dict(request.form)
 
 
+def _parse_allergen_selection(
+    payload: dict[str, object],
+) -> tuple[list[tuple[int, str]] | None, dict[int, str]]:
+    if request.is_json:
+        if "allergens" in payload and isinstance(payload["allergens"], list):
+            pairs: list[tuple[int, str]] = []
+            selected: dict[int, str] = {}
+            for entry in payload["allergens"]:
+                if isinstance(entry, dict) and entry.get("allergen_id"):
+                    try:
+                        aid = int(entry["allergen_id"])
+                    except (TypeError, ValueError):
+                        continue
+                    rel = str(entry.get("relation_type") or "contains").lower()
+                    if rel not in ALLOWED_ALLERGEN_RELATIONS:
+                        rel = "contains"
+                    pairs.append((aid, rel))
+                    selected[aid] = rel
+            return pairs, selected
+        if "allergen_ids" in payload and isinstance(payload["allergen_ids"], list):
+            pairs = []
+            selected = {}
+            for raw_id in payload["allergen_ids"]:
+                try:
+                    aid = int(raw_id)
+                except (TypeError, ValueError):
+                    continue
+                if aid > 0:
+                    pairs.append((aid, "contains"))
+                    selected[aid] = "contains"
+            return pairs, selected
+        return None, {}
+
+    raw_ids = request.form.getlist("allergen_ids")
+    pairs = []
+    selected = {}
+    for raw_id in raw_ids:
+        try:
+            aid = int(raw_id)
+        except ValueError:
+            continue
+        if aid <= 0:
+            continue
+        rel = str(request.form.get(f"allergen_relation_{aid}") or "contains").lower()
+        if rel not in ALLOWED_ALLERGEN_RELATIONS:
+            rel = "contains"
+        pairs.append((aid, rel))
+        selected[aid] = rel
+    return pairs, selected
+
+
+def _parse_dietary_tag_selection(
+    payload: dict[str, object],
+) -> tuple[list[int] | None, set[int]]:
+    if request.is_json:
+        if "dietary_tag_ids" not in payload:
+            return None, set()
+        raw_list = payload.get("dietary_tag_ids")
+        if not isinstance(raw_list, list):
+            return [], set()
+    else:
+        raw_list = request.form.getlist("dietary_tag_ids")
+
+    tag_ids: list[int] = []
+    for raw_id in raw_list:
+        try:
+            tid = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if tid > 0:
+            tag_ids.append(tid)
+    return tag_ids, set(tag_ids)
+
+
+def _ingredient_form_data(
+    payload: dict[str, object] | None = None,
+    ingredient: Ingredient | None = None,
+) -> dict[str, object]:
+    if payload is not None:
+        return {
+            "name": str(payload.get("name") or ""),
+            "category": str(payload.get("category") or ""),
+            "default_unit_id": str(payload.get("default_unit_id") or ""),
+            "description": str(payload.get("description") or ""),
+            "barcode": str(payload.get("barcode") or ""),
+            "brand": str(payload.get("brand") or ""),
+            "default_storage_type": str(payload.get("default_storage_type") or ""),
+            "default_shelf_life_days": str(payload.get("default_shelf_life_days") or ""),
+            "is_perishable": bool(
+                str(payload.get("is_perishable") or "").lower()
+                in {"1", "true", "yes", "on"}
+            ),
+            "calories_kcal": str(payload.get("calories_kcal") or ""),
+            "protein_g": str(payload.get("protein_g") or ""),
+            "carbohydrate_g": str(payload.get("carbohydrate_g") or ""),
+            "fat_g": str(payload.get("fat_g") or ""),
+            "nutrition_basis_quantity": str(
+                payload.get("nutrition_basis_quantity") or ""
+            ),
+        }
+    if ingredient is not None:
+        return {
+            "name": ingredient.name,
+            "category": ingredient.category,
+            "default_unit_id": str(ingredient.default_unit_id),
+            "description": ingredient.description or "",
+            "barcode": ingredient.barcode or "",
+            "brand": ingredient.brand or "",
+            "default_storage_type": ingredient.default_storage_type or "",
+            "default_shelf_life_days": (
+                str(ingredient.default_shelf_life_days)
+                if ingredient.default_shelf_life_days is not None
+                else ""
+            ),
+            "is_perishable": ingredient.is_perishable,
+            "calories_kcal": (
+                format_quantity(ingredient.calories_kcal)
+                if ingredient.calories_kcal is not None
+                else ""
+            ),
+            "protein_g": (
+                format_quantity(ingredient.protein_g)
+                if ingredient.protein_g is not None
+                else ""
+            ),
+            "carbohydrate_g": (
+                format_quantity(ingredient.carbohydrate_g)
+                if ingredient.carbohydrate_g is not None
+                else ""
+            ),
+            "fat_g": (
+                format_quantity(ingredient.fat_g)
+                if ingredient.fat_g is not None
+                else ""
+            ),
+            "nutrition_basis_quantity": (
+                format_quantity(ingredient.nutrition_basis_quantity)
+                if ingredient.nutrition_basis_quantity is not None
+                else ""
+            ),
+        }
+    return {
+        "name": "",
+        "category": "",
+        "default_unit_id": "",
+        "description": "",
+        "barcode": "",
+        "brand": "",
+        "default_storage_type": "",
+        "default_shelf_life_days": "",
+        "is_perishable": False,
+        "calories_kcal": "",
+        "protein_g": "",
+        "carbohydrate_g": "",
+        "fat_g": "",
+        "nutrition_basis_quantity": "",
+    }
+
+
 @ingredients_bp.route("", methods=["GET"])
 def index():
     """Publicly browse and search canonical ingredients (Guest, Member, Admin)."""
     service = _catalog_service()
+    exclude_allergen_id = _parse_optional_int_arg(
+        request.args.get("exclude_allergen_id")
+    )
+    dietary_tag_id = _parse_optional_int_arg(request.args.get("dietary_tag_id"))
     page_result = service.search_ingredients(
         query=request.args.get("q"),
         category=request.args.get("category"),
         measurement_type=request.args.get("measurement_type"),
+        exclude_allergen_id=exclude_allergen_id,
+        dietary_tag_id=dietary_tag_id,
         sort=request.args.get("sort", "name_asc"),
         page=_parse_page(request.args.get("page")),
     )
@@ -70,6 +248,8 @@ def index():
                 "per_page": page_result.per_page,
                 "total_pages": page_result.total_pages,
                 "categories": page_result.categories,
+                "exclude_allergen_id": page_result.exclude_allergen_id,
+                "dietary_tag_id": page_result.dietary_tag_id,
             }
         )
 
@@ -77,6 +257,8 @@ def index():
         "ingredients/index.html",
         page_result=page_result,
         measurement_types=ALLOWED_MEASUREMENT_TYPES,
+        allergens=service.list_allergens(),
+        dietary_tags=service.list_dietary_tags(),
     )
 
 
@@ -92,6 +274,8 @@ def detail(ingredient_id: int):
                 "ingredient": info.ingredient.to_dict(),
                 "compatible_units": [u.to_dict() for u in info.compatible_units],
                 "reference_count": info.references.total,
+                "allergens": [a.to_dict() for a in info.allergens],
+                "dietary_tags": [t.to_dict() for t in info.dietary_tags],
             }
         )
 
@@ -108,6 +292,8 @@ def create():
     """Create a canonical ingredient (Admin only)."""
     service = _catalog_service()
     units = service.list_units()
+    allergens = service.list_allergens()
+    dietary_tags = service.list_dietary_tags()
 
     if request.method == "GET":
         return render_template(
@@ -115,17 +301,27 @@ def create():
             mode="create",
             ingredient=None,
             units=units,
-            form_data={"name": "", "category": "", "default_unit_id": ""},
+            allergens=allergens,
+            dietary_tags=dietary_tags,
+            storage_types=ALLOWED_STORAGE_LOCATION_TYPES,
+            selected_allergens={},
+            selected_tag_ids=set(),
+            form_data=_ingredient_form_data(),
             field_errors={},
         )
 
     validate_csrf()
     payload = _request_payload()
+    allergen_pairs, selected_allergens = _parse_allergen_selection(payload)
+    dietary_tag_ids, selected_tag_ids = _parse_dietary_tag_selection(payload)
     try:
         command = IngredientCommand.from_mapping(payload)
         user = current_user()
         created = service.create_ingredient(
-            command, created_by=user.user_id if user else None
+            command,
+            created_by=user.user_id if user else None,
+            allergen_relations=allergen_pairs,
+            dietary_tag_ids=dietary_tag_ids,
         )
     except (ValidationError, ConflictError) as exc:
         if wants_json_response():
@@ -136,11 +332,12 @@ def create():
                 mode="create",
                 ingredient=None,
                 units=units,
-                form_data={
-                    "name": str(payload.get("name") or ""),
-                    "category": str(payload.get("category") or ""),
-                    "default_unit_id": str(payload.get("default_unit_id") or ""),
-                },
+                allergens=allergens,
+                dietary_tags=dietary_tags,
+                storage_types=ALLOWED_STORAGE_LOCATION_TYPES,
+                selected_allergens=selected_allergens,
+                selected_tag_ids=selected_tag_ids,
+                form_data=_ingredient_form_data(payload=payload),
                 field_errors=exc.field_errors,
                 form_error=exc.message,
             ),
@@ -161,6 +358,8 @@ def edit(ingredient_id: int):
     service = _catalog_service()
     info = service.get_ingredient_detail(ingredient_id)
     units = service.list_units()
+    allergens = service.list_allergens()
+    dietary_tags = service.list_dietary_tags()
 
     if request.method == "GET":
         return render_template(
@@ -169,19 +368,31 @@ def edit(ingredient_id: int):
             ingredient=info.ingredient,
             references=info.references,
             units=units,
-            form_data={
-                "name": info.ingredient.name,
-                "category": info.ingredient.category,
-                "default_unit_id": str(info.ingredient.default_unit_id),
+            allergens=allergens,
+            dietary_tags=dietary_tags,
+            storage_types=ALLOWED_STORAGE_LOCATION_TYPES,
+            selected_allergens={
+                a.allergen_id: a.relation_type for a in info.allergens
             },
+            selected_tag_ids={t.tag_id for t in info.dietary_tags},
+            form_data=_ingredient_form_data(ingredient=info.ingredient),
             field_errors={},
         )
 
     validate_csrf()
     payload = _request_payload()
+    allergen_pairs, selected_allergens = _parse_allergen_selection(payload)
+    dietary_tag_ids, selected_tag_ids = _parse_dietary_tag_selection(payload)
     try:
         command = IngredientCommand.from_mapping(payload)
-        updated = service.update_ingredient(ingredient_id, command)
+        user = current_user()
+        updated = service.update_ingredient(
+            ingredient_id,
+            command,
+            updated_by=user.user_id if user else None,
+            allergen_relations=allergen_pairs,
+            dietary_tag_ids=dietary_tag_ids,
+        )
     except (ValidationError, ConflictError) as exc:
         if wants_json_response():
             raise
@@ -192,11 +403,12 @@ def edit(ingredient_id: int):
                 ingredient=info.ingredient,
                 references=info.references,
                 units=units,
-                form_data={
-                    "name": str(payload.get("name") or ""),
-                    "category": str(payload.get("category") or ""),
-                    "default_unit_id": str(payload.get("default_unit_id") or ""),
-                },
+                allergens=allergens,
+                dietary_tags=dietary_tags,
+                storage_types=ALLOWED_STORAGE_LOCATION_TYPES,
+                selected_allergens=selected_allergens,
+                selected_tag_ids=selected_tag_ids,
+                form_data=_ingredient_form_data(payload=payload),
                 field_errors=exc.field_errors,
                 form_error=exc.message,
             ),
