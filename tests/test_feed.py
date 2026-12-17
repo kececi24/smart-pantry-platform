@@ -263,6 +263,38 @@ class FeedControllerOfflineTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.client.open(path, method=method).status_code, 401)
 
+    def test_home_routes_guest_to_landing_and_member_to_feed_with_single_home_tab(self):
+        guest_resp = self.client.get("/")
+        self.assertEqual(guest_resp.status_code, 200)
+        guest_html = guest_resp.get_data(as_text=True)
+        self.assertNotIn("Cooking feed", guest_html)
+        self.assertIn(">Home<", guest_html)
+        self.assertNotIn(">Feed<", guest_html)
+
+        self.login(self.member_id)
+        with patch.object(
+            FeedService, "list_feed", return_value=[_post(self.other_id)]
+        ), patch.object(
+            FeedService,
+            "form_choices",
+            return_value={"recipes": [{"recipe_id": 7, "title": "Tomato Soup"}], "events": []},
+        ):
+            member_resp = self.client.get("/")
+            feed_resp = self.client.get("/feed")
+
+        self.assertEqual(member_resp.status_code, 200)
+        member_html = member_resp.get_data(as_text=True)
+        self.assertIn("Cooking feed", member_html)
+        self.assertIn(">Home<", member_html)
+        self.assertNotIn(">Feed<", member_html)
+        self.assertRegex(
+            member_html,
+            r'class="navbar-item\s+is-active"[^>]*href="/"[^>]*>Home<',
+        )
+
+        self.assertEqual(feed_resp.status_code, 200)
+        self.assertNotIn(">Feed<", feed_resp.get_data(as_text=True))
+
     def test_index_escapes_content_and_shows_like_state(self):
         self.login(self.member_id)
         response = self.render_index(

@@ -117,9 +117,8 @@ def _post_url(post_id, anchor=None):
 # ----- posts -----
 
 
-@feed_bp.get("")
-@login_required
-def index():
+def render_feed_index():
+    """Render the authenticated user's cooking feed (used by both / and /feed)."""
     user = _user()
     tab = (request.args.get("tab") or "").strip().lower()
     mine = request.args.get("mine") == "1" or tab == "mine"
@@ -147,6 +146,12 @@ def index():
         max_images=MAX_IMAGES_PER_POST,
         **FeedService.form_choices(user.user_id),
     )
+
+
+@feed_bp.get("")
+@login_required
+def index():
+    return render_feed_index()
 
 
 @feed_bp.post("")

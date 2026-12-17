@@ -29,7 +29,7 @@
       <form class="level-item" method="post" action="{{ url_for('feed.like', post_id=post.post_id) }}">
         {{ csrf_field() }}
         <input type="hidden" name="liked" value="{{ 0 if post.liked_by_viewer else 1 }}">
-        <input type="hidden" name="next" value="{{ request.full_path if request.endpoint == 'feed.index' else url_for('feed.show', post_id=post.post_id) }}">
+        <input type="hidden" name="next" value="{{ request.full_path if request.endpoint in ('feed.index', 'home_page') else url_for('feed.show', post_id=post.post_id) }}">
         <button class="button is-small {{ 'is-danger is-light' if post.liked_by_viewer }}" type="submit">
           {{ '♥ Liked' if post.liked_by_viewer else '♡ Like' }} ({{ post.like_count }})
         </button>
@@ -38,7 +38,7 @@
       <form class="level-item" method="post" action="{{ url_for('social.toggle_bookmark', post_id=post.post_id) }}">
         {{ csrf_field() }}
         <input type="hidden" name="bookmarked" value="{{ 0 if post.bookmarked_by_viewer else 1 }}">
-        <input type="hidden" name="next" value="{{ request.full_path if request.endpoint == 'feed.index' else url_for('feed.show', post_id=post.post_id) }}">
+        <input type="hidden" name="next" value="{{ request.full_path if request.endpoint in ('feed.index', 'home_page') else url_for('feed.show', post_id=post.post_id) }}">
         <button class="button is-small {{ 'is-link is-light' if post.bookmarked_by_viewer }}" type="submit">
           {{ '🔖 Bookmarked' if post.bookmarked_by_viewer else 'Bookmark' }}
         </button>
@@ -48,7 +48,7 @@
           {{ csrf_field() }}
           <input type="hidden" name="saved" value="{{ 0 if post.recipe_saved_by_viewer else 1 }}">
           <input type="hidden" name="source_post_id" value="{{ post.post_id }}">
-          <input type="hidden" name="next" value="{{ request.full_path if request.endpoint == 'feed.index' else url_for('feed.show', post_id=post.post_id) }}">
+          <input type="hidden" name="next" value="{{ request.full_path if request.endpoint in ('feed.index', 'home_page') else url_for('feed.show', post_id=post.post_id) }}">
           <button class="button is-small {{ 'is-info is-light' if post.recipe_saved_by_viewer }}" type="submit">
             {{ '★ Recipe saved' if post.recipe_saved_by_viewer else '☆ Save recipe' }}
           </button>

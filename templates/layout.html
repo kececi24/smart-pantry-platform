@@ -54,9 +54,9 @@
             {% set active_user = current_user() %}
             <div class="navbar-start nav-links">
               <a
-                class="navbar-item {% if request.endpoint == 'home_page' %}is-active{% endif %}"
+                class="navbar-item {% if request.endpoint == 'home_page' or request.blueprint == 'feed' %}is-active{% endif %}"
                 href="{{ url_for('home_page') }}"
-                {% if request.endpoint == 'home_page' %}aria-current="page"{% endif %}
+                {% if request.endpoint == 'home_page' or request.blueprint == 'feed' %}aria-current="page"{% endif %}
               >Home</a>
               <a
                 class="navbar-item {% if request.endpoint and request.endpoint.startswith('pantry.') %}is-active{% endif %}"
@@ -78,11 +78,6 @@
                 href="{{ url_for('shopping.index') if active_user else url_for('auth.login', next=url_for('shopping.index')) }}"
                 {% if request.blueprint == 'shopping' %}aria-current="page"{% endif %}
               >Shopping</a>
-              <a
-                class="navbar-item {% if request.blueprint == 'feed' %}is-active{% endif %}"
-                href="{{ url_for('feed.index') if active_user else url_for('auth.login', next=url_for('feed.index')) }}"
-                {% if request.blueprint == 'feed' %}aria-current="page"{% endif %}
-              >Feed</a>
               <a
                 class="navbar-item {% if request.blueprint in ('reports', 'consumption') %}is-active{% endif %}"
                 href="{{ url_for('reports.monthly') if active_user else url_for('auth.login', next=url_for('reports.monthly')) }}"

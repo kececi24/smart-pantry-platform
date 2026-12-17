@@ -5,10 +5,10 @@
 <section class="section"><div class="container is-max-desktop">
   <h1 class="title is-3">Cooking feed</h1>
   <div class="tabs"><ul>
-    <li class="{{ 'is-active' if not mine and not following and not bookmarked }}"><a href="{{ url_for('feed.index') }}">Everyone</a></li>
-    <li class="{{ 'is-active' if following }}"><a href="{{ url_for('feed.index', tab='following') }}">Following</a></li>
-    <li class="{{ 'is-active' if bookmarked }}"><a href="{{ url_for('feed.index', tab='bookmarks') }}">Bookmarks</a></li>
-    <li class="{{ 'is-active' if mine }}"><a href="{{ url_for('feed.index', mine=1) }}">My posts</a></li>
+    <li class="{{ 'is-active' if not mine and not following and not bookmarked }}"><a href="{{ url_for('home_page') }}">Everyone</a></li>
+    <li class="{{ 'is-active' if following }}"><a href="{{ url_for('home_page', tab='following') }}">Following</a></li>
+    <li class="{{ 'is-active' if bookmarked }}"><a href="{{ url_for('home_page', tab='bookmarks') }}">Bookmarks</a></li>
+    <li class="{{ 'is-active' if mine }}"><a href="{{ url_for('home_page', mine=1) }}">My posts</a></li>
   </ul></div>
 
   <details class="box">
@@ -74,8 +74,8 @@
 
   <nav class="buttons mt-4">
     {% set active_tab = 'following' if following else ('bookmarks' if bookmarked else None) %}
-    {% if page > 1 %}<a class="button" href="{{ url_for('feed.index', page=page - 1, mine=1 if mine else None, tab=active_tab) }}">Newer</a>{% endif %}
-    {% if posts|length == 20 %}<a class="button" href="{{ url_for('feed.index', page=page + 1, mine=1 if mine else None, tab=active_tab) }}">Older</a>{% endif %}
+    {% if page > 1 %}<a class="button" href="{{ url_for('home_page', page=page - 1, mine=1 if mine else None, tab=active_tab) }}">Newer</a>{% endif %}
+    {% if posts|length == 20 %}<a class="button" href="{{ url_for('home_page', page=page + 1, mine=1 if mine else None, tab=active_tab) }}">Older</a>{% endif %}
   </nav>
 </div></section>
 {% endblock %}

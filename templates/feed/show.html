@@ -38,7 +38,7 @@
 {% set viewer = current_user() %}
 {% set is_author = viewer and viewer.user_id == post.author_id %}
 <section class="section"><div class="container is-max-desktop">
-  <a href="{{ url_for('feed.index') }}">← Feed</a>
+  <a href="{{ url_for('home_page') }}">← Home</a>
   <div class="mt-3">{% include "feed/_card.html" %}</div>
 
   {% if detail.images %}
