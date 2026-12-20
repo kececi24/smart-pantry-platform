@@ -1,6 +1,6 @@
 {% extends "layout.html" %}
 
-{% block title %}{% if mode == 'edit' %}Edit Ingredient{% else %}Add Ingredient{% endif %}{% endblock %}
+{% block title %}{% if mode == 'edit' %}Edit Ingredient{% elif mode == 'custom' %}Add Custom Ingredient{% else %}Add Ingredient{% endif %}{% endblock %}
 
 {% block content %}
 <section class="section page-section">
@@ -8,22 +8,31 @@
     <nav class="breadcrumb" aria-label="breadcrumbs">
       <ul>
         <li><a href="{{ url_for('ingredients.index') }}">Ingredients</a></li>
-        <li class="is-active"><a href="#" aria-current="page">{% if mode == 'edit' %}Edit {{ ingredient.name }}{% else %}New Ingredient{% endif %}</a></li>
+        <li class="is-active"><a href="#" aria-current="page">{% if mode == 'edit' %}Edit {{ ingredient.name }}{% elif mode == 'custom' %}Add custom ingredient{% else %}New Ingredient{% endif %}</a></li>
       </ul>
     </nav>
 
     <div class="box form-card">
-      <h1 class="title is-3">{% if mode == 'edit' %}Edit canonical ingredient{% else %}Add canonical ingredient{% endif %}</h1>
+      <h1 class="title is-3">{% if mode == 'edit' %}Edit canonical ingredient{% elif mode == 'custom' %}Add custom ingredient{% else %}Add canonical ingredient{% endif %}</h1>
+
+      {% if mode == 'custom' %}
+        <div class="notification is-info is-light">
+          Custom ingredients are immediately available in your pantry, recipes, and shopping lists. Admins can review and edit catalog entries later.
+        </div>
+      {% endif %}
 
       {% if form_error %}
         <div class="notification is-danger is-light" role="alert">{{ form_error }}</div>
       {% endif %}
 
-      <form method="post" action="{% if mode == 'edit' %}{{ url_for('ingredients.edit', ingredient_id=ingredient.ingredient_id) }}{% else %}{{ url_for('ingredients.create') }}{% endif %}">
+      <form method="post" action="{% if mode == 'edit' %}{{ url_for('ingredients.edit', ingredient_id=ingredient.ingredient_id) }}{% elif mode == 'custom' %}{{ url_for('ingredients.create_custom') }}{% else %}{{ url_for('ingredients.create') }}{% endif %}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% if next_url %}
+          <input type="hidden" name="next" value="{{ next_url }}">
+        {% endif %}
 
         <div class="field">
-          <label class="label" for="ingredient-name">Canonical name</label>
+          <label class="label" for="ingredient-name">{% if mode == 'custom' %}Ingredient name{% else %}Canonical name{% endif %}</label>
           <div class="control">
             <input
               id="ingredient-name"
@@ -196,8 +205,8 @@
         </details>
 
         <div class="buttons mt-5">
-          <button class="button is-success" type="submit">{% if mode == 'edit' %}Save changes{% else %}Create ingredient{% endif %}</button>
-          <a class="button is-light" href="{% if mode == 'edit' %}{{ url_for('ingredients.detail', ingredient_id=ingredient.ingredient_id) }}{% else %}{{ url_for('ingredients.index') }}{% endif %}">Cancel</a>
+          <button class="button is-success" type="submit">{% if mode == 'edit' %}Save changes{% elif mode == 'custom' %}Add custom ingredient{% else %}Create ingredient{% endif %}</button>
+          <a class="button is-light" href="{% if mode == 'edit' %}{{ url_for('ingredients.detail', ingredient_id=ingredient.ingredient_id) }}{% elif next_url %}{{ next_url }}{% else %}{{ url_for('ingredients.index') }}{% endif %}">Cancel</a>
         </div>
       </form>
     </div>

@@ -92,6 +92,7 @@
                   {% endfor %}
                 </select>
               </div>
+              <p class="help">Missing one? <a href="{{ url_for('ingredients.create_custom', next=url_for('recipes.edit', recipe_id=recipe.recipe_id)) }}">Add a custom ingredient</a>.</p>
             </div>
             <div class="column">
               <label class="label" for="line-unit">Unit</label>

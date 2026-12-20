@@ -14,7 +14,15 @@
 
     <div class="page-header">
       <div>
-        <span class="tag is-light mb-2">{{ detail.ingredient.category }}</span>
+        <div class="tags mb-2">
+          <span class="tag is-light">{{ detail.ingredient.category }}</span>
+          {% if detail.ingredient.is_verified %}
+            <span class="tag is-success is-light">Verified</span>
+          {% endif %}
+          {% if current_user() and detail.ingredient.created_by == current_user().user_id %}
+            <span class="tag is-info is-light">Added by you</span>
+          {% endif %}
+        </div>
         <h1 class="title is-3">{{ detail.ingredient.name }}</h1>
         <p class="subtitle is-6">
           Default unit: <strong>{{ detail.ingredient.default_unit_name }} ({{ detail.ingredient.default_unit_symbol }})</strong>

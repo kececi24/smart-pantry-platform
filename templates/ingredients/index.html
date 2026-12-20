@@ -15,6 +15,8 @@
         <a class="button is-link is-light" href="{{ url_for('ingredients.units_index') }}">Measurement units</a>
         {% if current_user() and current_user().role == 'admin' %}
           <a class="button is-primary" href="{{ url_for('ingredients.create') }}">Add ingredient</a>
+        {% elif current_user() %}
+          <a class="button is-primary" href="{{ url_for('ingredients.create_custom') }}">Add custom ingredient</a>
         {% endif %}
       </div>
     </div>
@@ -212,7 +214,14 @@
       <div class="box empty-state has-text-centered">
         <h2 class="title is-5">No matching ingredients found</h2>
         <p class="mb-4">Try clearing your search filters or checking another category.</p>
-        <a class="button is-light" href="{{ url_for('ingredients.index') }}">Clear filters</a>
+        <div class="buttons is-centered">
+          <a class="button is-light" href="{{ url_for('ingredients.index') }}">Clear filters</a>
+          {% if current_user() %}
+            <a class="button is-primary" href="{{ url_for('ingredients.create_custom', name=page_result.query or None) }}">
+              {% if page_result.query %}Add "{{ page_result.query }}"{% else %}Add custom ingredient{% endif %}
+            </a>
+          {% endif %}
+        </div>
       </div>
     {% endif %}
   </div>

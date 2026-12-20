@@ -13,8 +13,15 @@ from flask import (
     url_for,
 )
 
+from urllib.parse import urlsplit
+
 from smart_pantry.core.errors import ConflictError, ValidationError, wants_json_response
-from smart_pantry.core.security import current_user, role_required, validate_csrf
+from smart_pantry.core.security import (
+    current_user,
+    login_required,
+    role_required,
+    validate_csrf,
+)
 from smart_pantry.models.pantry import (
     ALLOWED_ALLERGEN_RELATIONS,
     ALLOWED_MEASUREMENT_TYPES,
@@ -286,19 +293,36 @@ def detail(ingredient_id: int):
     )
 
 
-@ingredients_bp.route("/new", methods=["GET", "POST"])
-@role_required("admin")
-def create():
-    """Create a canonical ingredient (Admin only)."""
+def _safe_next_url(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    candidate = raw.strip()
+    if not candidate.startswith("/") or candidate.startswith("//") or "\\" in candidate:
+        return None
+    parsed = urlsplit(candidate)
+    if parsed.scheme or parsed.netloc:
+        return None
+    return candidate
+
+
+def _handle_create_ingredient(*, mode: str):
+    """Shared handler for admin canonical creation and member custom submissions."""
     service = _catalog_service()
     units = service.list_units()
     allergens = service.list_allergens()
     dietary_tags = service.list_dietary_tags()
 
+    raw_next = request.args.get("next") if request.method == "GET" else request.form.get("next")
+    next_url = _safe_next_url(raw_next)
+
     if request.method == "GET":
+        initial_data = _ingredient_form_data()
+        prefill_name = (request.args.get("name") or "").strip()
+        if prefill_name:
+            initial_data["name"] = prefill_name[:120]
         return render_template(
             "ingredients/form.html",
-            mode="create",
+            mode=mode,
             ingredient=None,
             units=units,
             allergens=allergens,
@@ -306,8 +330,9 @@ def create():
             storage_types=ALLOWED_STORAGE_LOCATION_TYPES,
             selected_allergens={},
             selected_tag_ids=set(),
-            form_data=_ingredient_form_data(),
+            form_data=initial_data,
             field_errors={},
+            next_url=next_url,
         )
 
     validate_csrf()
@@ -329,7 +354,7 @@ def create():
         return (
             render_template(
                 "ingredients/form.html",
-                mode="create",
+                mode=mode,
                 ingredient=None,
                 units=units,
                 allergens=allergens,
@@ -340,6 +365,7 @@ def create():
                 form_data=_ingredient_form_data(payload=payload),
                 field_errors=exc.field_errors,
                 form_error=exc.message,
+                next_url=next_url,
             ),
             exc.status_code,
         )
@@ -347,8 +373,33 @@ def create():
     if wants_json_response():
         return jsonify({"ingredient": created.to_dict()}), 201
 
-    flash(f'Ingredient "{created.name}" added to the catalog.', "success")
+    if mode == "custom":
+        flash(
+            f'Custom ingredient "{created.name}" added and ready to use.',
+            "success",
+        )
+    else:
+        flash(f'Ingredient "{created.name}" added to the catalog.', "success")
+
+    if next_url == url_for("pantry.create"):
+        return redirect(url_for("pantry.create", ingredient_id=created.ingredient_id))
+    if next_url:
+        return redirect(next_url)
     return redirect(url_for("ingredients.detail", ingredient_id=created.ingredient_id))
+
+
+@ingredients_bp.route("/custom", methods=["GET", "POST"])
+@login_required
+def create_custom():
+    """Let any signed-in member add a custom ingredient (unverified until admin review)."""
+    return _handle_create_ingredient(mode="custom")
+
+
+@ingredients_bp.route("/new", methods=["GET", "POST"])
+@role_required("admin")
+def create():
+    """Create a canonical ingredient (Admin only)."""
+    return _handle_create_ingredient(mode="create")
 
 
 @ingredients_bp.route("/<int:ingredient_id>/edit", methods=["GET", "POST"])

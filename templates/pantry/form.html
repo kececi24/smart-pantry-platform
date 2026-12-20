@@ -50,6 +50,9 @@
           {% if field_errors.get('ingredient_id') %}
             <p class="help is-danger">{{ field_errors.get('ingredient_id') }}</p>
           {% endif %}
+          {% if mode == 'create' %}
+            <p class="help">Can't find an ingredient? <a href="{{ url_for('ingredients.create_custom', next=url_for('pantry.create')) }}">Add a custom ingredient</a>.</p>
+          {% endif %}
         </div>
 
         <div class="field">

@@ -670,6 +670,98 @@ class CatalogAndPantryWebTests(unittest.TestCase):
         )
         self.assertEqual(member.post("/ingredients/1/delete").status_code, 403)
 
+    def test_member_can_add_custom_ingredient_with_csrf_and_safe_redirect(self):
+        guest = self._client_for(None)
+        self.assertEqual(guest.get("/ingredients/custom").status_code, 401)
+
+        member = self._client_for(self.member_a)
+        catalog_html = member.get("/ingredients").get_data(as_text=True)
+        self.assertIn("Add custom ingredient", catalog_html)
+        self.assertIn("/ingredients/custom", catalog_html)
+
+        pantry_new_html = member.get("/pantry/new").get_data(as_text=True)
+        self.assertIn("/ingredients/custom?next=/pantry/new", pantry_new_html)
+
+        form_resp = member.get("/ingredients/custom?name=Sumac&next=/pantry/new")
+        self.assertEqual(form_resp.status_code, 200)
+        form_html = form_resp.get_data(as_text=True)
+        self.assertIn('value="Sumac"', form_html)
+        self.assertIn('name="next" value="/pantry/new"', form_html)
+        csrf = self._get_csrf(member, "/ingredients/custom")
+
+        # Missing CSRF rejected
+        self.assertEqual(
+            member.post(
+                "/ingredients/custom",
+                data={"name": "Sumac", "category": "Spices", "default_unit_id": "1"},
+            ).status_code,
+            403,
+        )
+
+        # Valid custom creation redirects back to /pantry/new?ingredient_id=<id>
+        create_resp = member.post(
+            "/ingredients/custom",
+            data={
+                "csrf_token": csrf,
+                "name": "Sumac",
+                "category": "Spices",
+                "default_unit_id": "1",
+                "next": "/pantry/new",
+            },
+        )
+        self.assertEqual(create_resp.status_code, 302)
+        created_id = max(self.ingredient_repo.ingredients)
+        created = self.ingredient_repo.ingredients[created_id]
+        self.assertEqual(created.name, "Sumac")
+        self.assertEqual(created.created_by, self.member_a.user_id)
+        self.assertFalse(created.is_verified)
+        self.assertTrue(
+            create_resp.headers["Location"].endswith(f"/pantry/new?ingredient_id={created_id}")
+        )
+
+        # Detail page shows "Added by you" badge for creator
+        detail_html = member.get(f"/ingredients/{created_id}").get_data(as_text=True)
+        self.assertIn("Added by you", detail_html)
+
+        # Duplicate name rejected with 409
+        dup_resp = member.post(
+            "/ingredients/custom",
+            data={
+                "csrf_token": csrf,
+                "name": "sumac",
+                "category": "Spices",
+                "default_unit_id": "1",
+            },
+        )
+        self.assertEqual(dup_resp.status_code, 409)
+
+        # External redirect target is ignored
+        safe_resp = member.post(
+            "/ingredients/custom",
+            data={
+                "csrf_token": csrf,
+                "name": "Cardamom",
+                "category": "Spices",
+                "default_unit_id": "1",
+                "next": "https://evil.example/phish",
+            },
+        )
+        self.assertEqual(safe_resp.status_code, 302)
+        cardamom_id = max(self.ingredient_repo.ingredients)
+        self.assertTrue(
+            safe_resp.headers["Location"].endswith(f"/ingredients/{cardamom_id}")
+        )
+
+        # JSON creation works with X-CSRF-Token
+        json_resp = member.post(
+            "/ingredients/custom",
+            json={"name": "Zaatar", "category": "Spices", "default_unit_id": 1},
+            headers={"Accept": "application/json", "X-CSRF-Token": csrf},
+        )
+        self.assertEqual(json_resp.status_code, 201)
+        self.assertEqual(json_resp.get_json()["ingredient"]["name"], "Zaatar")
+        self.assertFalse(json_resp.get_json()["ingredient"]["is_verified"])
+
     def test_admin_can_crud_unreferenced_ingredient_and_referenced_delete_is_blocked(self):
         admin = self._client_for(self.admin)
         csrf = self._get_csrf(admin, "/ingredients/new")
