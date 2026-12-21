@@ -240,24 +240,41 @@ def toggle_save(recipe_id: int):
         if request.is_json and isinstance(request.get_json(silent=True), dict)
         else request.form.get("source_post_id")
     )
-    source_post_id = int(raw_post_id) if raw_post_id and str(raw_post_id).isdigit() else None
+    source_post_id: int | None = None
+    if raw_post_id is not None and str(raw_post_id).strip() != "":
+        try:
+            if isinstance(raw_post_id, bool):
+                raise ValueError
+            source_post_id = int(str(raw_post_id).strip())
+        except ValueError:
+            source_post_id = -1
 
-    if want_save:
-        RecipeService.save_recipe(
-            viewer.user_id, recipe_id, source_post_id=source_post_id
-        )
-        message = "Recipe saved."
-    else:
-        RecipeService.unsave_recipe(viewer.user_id, recipe_id)
-        message = "Removed from saved recipes."
+    next_url = request.form.get("next") or ""
+    safe_next = (
+        next_url
+        if next_url.startswith("/") and not next_url.startswith("//") and "\\" not in next_url
+        else url_for("recipes.detail", recipe_id=recipe_id)
+    )
+
+    try:
+        if want_save:
+            RecipeService.save_recipe(
+                viewer.user_id, recipe_id, source_post_id=source_post_id
+            )
+            message = "Recipe saved."
+        else:
+            RecipeService.unsave_recipe(viewer.user_id, recipe_id)
+            message = "Removed from saved recipes."
+    except ApplicationError as exc:
+        if wants_json_response():
+            raise
+        flash(exc.message, "danger")
+        return redirect(safe_next)
 
     if wants_json_response():
         return jsonify({"recipe_id": recipe_id, "saved": want_save, "message": message})
     flash(message, "success")
-    next_url = request.form.get("next") or ""
-    if next_url.startswith("/") and not next_url.startswith("//") and "\\" not in next_url:
-        return redirect(next_url)
-    return redirect(url_for("recipes.detail", recipe_id=recipe_id))
+    return redirect(safe_next)
 
 
 @recipes_bp.route("/<int:recipe_id>/remix", methods=["POST"])

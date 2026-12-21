@@ -233,7 +233,11 @@ def _run_seed_command(args: argparse.Namespace) -> int:
                 f"Loaded benchmark Recipes: {recipes_count}, RecipeIngredients: {lines_count}"
             )
         elif args.action == "extended":
-            counts = load_extended_dataset(connection)
+            counts = load_extended_dataset(
+                connection,
+                seed=args.seed,
+                reference_date=ref_date,
+            )
             for table_name, count in counts.items():
                 print(f"Loaded {table_name}: {count}")
     finally:

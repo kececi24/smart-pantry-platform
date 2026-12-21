@@ -98,6 +98,22 @@ class PreferenceRepository:
         }
 
     @staticmethod
+    def get_active_unit_measurement_type(connection, unit_id: int) -> str | None:
+        """Return measurement_type for an active unit, or None if missing/inactive."""
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT measurement_type
+                FROM Units
+                WHERE unit_id = %s AND is_active = 1
+                LIMIT 1
+                """,
+                (unit_id,),
+            )
+            row = cursor.fetchone()
+        return str(row["measurement_type"]) if row else None
+
+    @staticmethod
     def update_for_user(
         connection,
         user_id: uuid.UUID,

@@ -70,15 +70,12 @@ class SocialService:
             if viewer_id is not None and viewer_id != target_user_id
             else False
         )
-        effective_viewer = viewer_id or target_user_id
         posts = FeedRepository.list_visible_posts(
             conn,
-            effective_viewer,
+            viewer_id,
             author_id=target_user_id,
             limit=12,
         )
-        if viewer_id is None:
-            posts = [p for p in posts if p.status == "active" and p.visibility == "public"]
         recipes = SocialRepository.published_recipes_by_author(conn, target_user_id)
         return {
             "profile": profile,

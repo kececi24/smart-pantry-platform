@@ -302,8 +302,6 @@ def update_preferences():
     sort_order = request.form.get("preferred_sort_order", "").strip()
     raw_mass_unit = (request.form.get("default_mass_unit_id") or "").strip()
     raw_volume_unit = (request.form.get("default_volume_unit_id") or "").strip()
-    default_mass_unit_id = int(raw_mass_unit) if raw_mass_unit.isdigit() else None
-    default_volume_unit_id = int(raw_volume_unit) if raw_volume_unit.isdigit() else None
     raw_tag_ids = request.form.getlist("tag_ids")
 
     submitted_tag_ints: list[int] = []
@@ -326,6 +324,34 @@ def update_preferences():
             },
         )
 
+    unit_errors: dict[str, str] = {}
+    default_mass_unit_id: int | None = None
+    default_volume_unit_id: int | None = None
+    if raw_mass_unit:
+        try:
+            default_mass_unit_id = int(raw_mass_unit)
+        except ValueError:
+            unit_errors["default_mass_unit_id"] = "Choose a valid mass unit."
+    if raw_volume_unit:
+        try:
+            default_volume_unit_id = int(raw_volume_unit)
+        except ValueError:
+            unit_errors["default_volume_unit_id"] = "Choose a valid volume unit."
+    if unit_errors:
+        return _render_account_page(
+            status_code=400,
+            active_section="preferences",
+            section_error="Invalid default measurement unit selection.",
+            field_errors=unit_errors,
+            prefs_form={
+                "expiry_alert_days": raw_days,
+                "preferred_sort_order": sort_order,
+                "default_mass_unit_id": default_mass_unit_id,
+                "default_volume_unit_id": default_volume_unit_id,
+                "tag_ids": submitted_tag_set,
+            },
+        )
+
     try:
         days = int(raw_days)
     except ValueError:
@@ -337,6 +363,8 @@ def update_preferences():
             prefs_form={
                 "expiry_alert_days": raw_days,
                 "preferred_sort_order": sort_order,
+                "default_mass_unit_id": default_mass_unit_id,
+                "default_volume_unit_id": default_volume_unit_id,
                 "tag_ids": submitted_tag_set,
             },
         )
@@ -361,6 +389,8 @@ def update_preferences():
             prefs_form={
                 "expiry_alert_days": raw_days,
                 "preferred_sort_order": sort_order,
+                "default_mass_unit_id": default_mass_unit_id,
+                "default_volume_unit_id": default_volume_unit_id,
                 "tag_ids": submitted_tag_set,
             },
         )

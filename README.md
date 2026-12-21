@@ -71,7 +71,7 @@ python manage.py db upgrade
 python manage.py db verify
 ```
 
-Generate and load the fixed-seed functional dataset, Extended ER links (`Allergens`, `IngredientAllergens`, `IngredientDietaryTags`, `UserFollows`, `SavedRecipes`, `FeedPostBookmarks`), or benchmark fixtures. `seed functional --reset` deletes and reloads the seeded tables; feed posts are removed with their authors, and their photo files are deleted from `FEED_UPLOAD_DIR`:
+Generate and load the fixed-seed functional dataset, Extended ER links (`Allergens`, `IngredientAllergens`, `IngredientDietaryTags`, `UserFollows`, `SavedRecipes`) plus a light cooking-feed population (`FeedPosts`, `FeedPostImages`, `FeedPostLikes`, `FeedPostComments`, `FeedPostBookmarks`), or benchmark fixtures. `seed functional --reset` deletes and reloads the seeded tables; feed posts are removed with their authors, and their photo files are deleted from `FEED_UPLOAD_DIR`:
 
 ```powershell
 python manage.py seed verify-dry-run
@@ -140,11 +140,12 @@ Then open `http://127.0.0.1:5000` in your browser.
 
 ### Currently Wired Routes
 
-- `/` — Public landing page
+- `/` — Public landing page for guests; renders the cooking feed directly for signed-in members
 - `/auth/register`, `/auth/login`, `/auth/logout` (`POST`) — Registration, sign-in, and token-invalidating sign-out
 - `/auth/account`, `/auth/profile`, `/auth/password`, `/auth/preferences`, `/auth/preferences/reset`, `/auth/delete` — Member profile (`username`, `bio`, `avatar_url`), preferences (including default mass/volume units), dietary tags, password rotation, and guided account deletion
 - `/ingredients`, `/ingredients/<id>`, `/ingredients/units` — Public ingredient & unit catalog search with allergen exclusion (`exclude_allergen_id`) and dietary profile (`dietary_tag_id`) filters, plus nutrition facts and 1NF allergen badges
-- `/ingredients/new`, `/ingredients/<id>/edit`, `/ingredients/<id>/delete`, `/ingredients/units/new`, `/ingredients/units/<id>/edit`, `/ingredients/units/<id>/delete` — Admin ingredient (with extended metadata, allergens, dietary tags) and unit maintenance
+- `/ingredients/custom` (`GET`, `POST`) — Member-submitted custom ingredients (unverified until reviewed by an administrator)
+- `/ingredients/new`, `/ingredients/<id>/edit`, `/ingredients/<id>/verify`, `/ingredients/<id>/delete`, `/ingredients/units/new`, `/ingredients/units/<id>/edit`, `/ingredients/units/<id>/delete` — Admin ingredient (with extended metadata, verification audit, allergens, dietary tags) and unit maintenance
 - `/recipes/`, `/recipes/<id>` — Public recipe catalog search with pantry matching & 1NF allergen exclusion filter, and recipe details with missing ingredients, cook-time display, one-click Cook, Save, and Remix
 - `/recipes/mine`, `/recipes/saved`, `/recipes/new`, `/recipes/<id>/edit`, `/recipes/<id>/remix`, `/recipes/<id>/save`, `/recipes/<id>/lines`, `/recipes/<id>/tags`, `/recipes/<id>/publish`, `/recipes/<id>/unpublish`, `/recipes/<id>/delete` — Owner recipe authoring, publishing, remix cloning, and personal saved recipes; `/recipes/<id>/moderate` for admins
 - `/consumption`, `/consumption/cooking`, `/consumption/direct`, `/consumption/<event_id>/edit`, `/consumption/<event_id>/delete`, `/reports` — Atomic FIFO recipe cooking & direct pantry consumption logging, event correction/deletion with stock restoration, and monthly consumption & top-cooked recipe reports

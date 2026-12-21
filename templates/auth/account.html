@@ -267,8 +267,8 @@
                   <div class="column is-6">
                     <div class="field">
                       <label class="label" for="pref-mass-unit">Preferred mass unit (optional)</label>
-                      <div class="select is-fullwidth">
-                        <select id="pref-mass-unit" name="default_mass_unit_id">
+                      <div class="select is-fullwidth {% if active_section == 'preferences' and field_errors.get('default_mass_unit_id') %}is-danger{% endif %}">
+                        <select id="pref-mass-unit" name="default_mass_unit_id" {% if active_section == 'preferences' and field_errors.get('default_mass_unit_id') %}aria-invalid="true" aria-describedby="pref-mass-unit-error"{% endif %}>
                           <option value="">Ingredient default</option>
                           {% for u in unit_defaults.mass %}
                             <option value="{{ u.unit_id }}" {% if prefs_form.default_mass_unit_id == u.unit_id %}selected{% endif %}>
@@ -277,13 +277,16 @@
                           {% endfor %}
                         </select>
                       </div>
+                      {% if active_section == 'preferences' %}
+                        {{ field_error(field_errors, 'default_mass_unit_id', 'pref-mass-unit-error') }}
+                      {% endif %}
                     </div>
                   </div>
                   <div class="column is-6">
                     <div class="field">
                       <label class="label" for="pref-volume-unit">Preferred volume unit (optional)</label>
-                      <div class="select is-fullwidth">
-                        <select id="pref-volume-unit" name="default_volume_unit_id">
+                      <div class="select is-fullwidth {% if active_section == 'preferences' and field_errors.get('default_volume_unit_id') %}is-danger{% endif %}">
+                        <select id="pref-volume-unit" name="default_volume_unit_id" {% if active_section == 'preferences' and field_errors.get('default_volume_unit_id') %}aria-invalid="true" aria-describedby="pref-volume-unit-error"{% endif %}>
                           <option value="">Ingredient default</option>
                           {% for u in unit_defaults.volume %}
                             <option value="{{ u.unit_id }}" {% if prefs_form.default_volume_unit_id == u.unit_id %}selected{% endif %}>
@@ -292,6 +295,9 @@
                           {% endfor %}
                         </select>
                       </div>
+                      {% if active_section == 'preferences' %}
+                        {{ field_error(field_errors, 'default_volume_unit_id', 'pref-volume-unit-error') }}
+                      {% endif %}
                     </div>
                   </div>
                 </div>

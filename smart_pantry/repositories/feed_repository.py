@@ -49,7 +49,29 @@ _POST_SELECT = """
          AND (r.status = 'published' OR r.author_id = %s)
 """
 
+_GUEST_POST_SELECT = """
+    SELECT p.post_id, p.author_id, u.full_name AS author_name,
+           p.recipe_id, r.title AS recipe_title, p.consumption_event_id,
+           p.caption, p.rating, p.actual_prep_minutes, p.visibility, p.status,
+           p.created_at, p.updated_at,
+           (SELECT COUNT(*) FROM FeedPostLikes fl WHERE fl.post_id = p.post_id) AS like_count,
+           (SELECT COUNT(*) FROM FeedPostComments fc
+             WHERE fc.post_id = p.post_id AND fc.is_deleted = 0) AS comment_count,
+           0 AS liked_by_viewer,
+           0 AS bookmarked_by_viewer,
+           0 AS recipe_saved_by_viewer,
+           (SELECT fi.storage_key FROM FeedPostImages fi
+             WHERE fi.post_id = p.post_id
+             ORDER BY fi.is_cover DESC, fi.display_order ASC
+             LIMIT 1) AS cover_storage_key
+    FROM FeedPosts p
+    JOIN Users u ON u.user_id = p.author_id
+    LEFT JOIN Recipes r ON r.recipe_id = p.recipe_id
+         AND r.status = 'published'
+"""
+
 _VISIBLE_TO_VIEWER = "(p.author_id = %s OR (p.status = 'active' AND p.visibility = 'public'))"
+_VISIBLE_TO_GUEST = "(p.status = 'active' AND p.visibility = 'public')"
 
 
 def _uuid(value) -> uuid.UUID:
@@ -119,7 +141,7 @@ class FeedRepository:
     @staticmethod
     def list_visible_posts(
         connection,
-        viewer_id: uuid.UUID,
+        viewer_id: uuid.UUID | None,
         *,
         author_id: uuid.UUID | None = None,
         following_only: bool = False,
@@ -127,9 +149,23 @@ class FeedRepository:
         limit: int = 20,
         offset: int = 0,
     ) -> list[FeedPost]:
+        if viewer_id is None:
+            if following_only or bookmarked_only:
+                return []
+            sql = _GUEST_POST_SELECT + " WHERE " + _VISIBLE_TO_GUEST
+            params: list[object] = []
+            if author_id is not None:
+                sql += " AND p.author_id = %s"
+                params.append(uuid_to_db(author_id))
+            sql += " ORDER BY p.created_at DESC, p.post_id DESC LIMIT %s OFFSET %s"
+            params.extend([max(1, min(100, int(limit))), max(0, int(offset))])
+            with connection.cursor() as cursor:
+                cursor.execute(sql, tuple(params))
+                return [_post_from_row(row) for row in cursor.fetchall()]
+
         viewer = uuid_to_db(viewer_id)
         sql = _POST_SELECT
-        params: list[object] = [viewer, viewer, viewer, viewer]
+        params = [viewer, viewer, viewer, viewer]
         if following_only:
             sql += " INNER JOIN UserFollows uf ON uf.followee_id = p.author_id AND uf.follower_id = %s"
             params.append(viewer)

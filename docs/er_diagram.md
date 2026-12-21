@@ -40,7 +40,7 @@ erDiagram
         tinyint precision_scale
         smallint display_order
         varchar notes "nullable"
-        varchar base_dimension_key UK "generated, nullable"
+        varchar base_dimension_key UK "VIRTUAL generated, nullable"
         binary created_by FK "nullable, BINARY(16)"
         binary updated_by FK "nullable, BINARY(16)"
         datetime created_at
@@ -110,7 +110,7 @@ erDiagram
         varchar brand "nullable"
         decimal initial_quantity
         decimal remaining_quantity
-        decimal fill_ratio "generated"
+        decimal fill_ratio "VIRTUAL generated"
         varchar storage_location
         enum storage_location_type "nullable"
         date purchase_date "nullable"
@@ -118,7 +118,7 @@ erDiagram
         date expiration_date "nullable"
         enum acquisition_type
         enum condition_state
-        enum quality_grade "nullable"
+        varchar quality_grade "nullable, VARCHAR(30)"
         tinyint is_archived
         decimal unit_cost "nullable"
         char currency "nullable"
@@ -239,7 +239,7 @@ erDiagram
     FeedPostImages {
         int image_id PK
         int post_id FK,UK "UK with display_order"
-        varchar storage_key
+        varchar storage_key UK
         varchar mime_type
         int file_size_bytes "CHECK > 0"
         smallint width "CHECK > 0"
@@ -247,7 +247,7 @@ erDiagram
         varchar alt_text "nullable"
         tinyint display_order UK "UK with post_id"
         tinyint is_cover "0 or 1"
-        int cover_post_id UK "generated: IF(is_cover=1, post_id, NULL)"
+        int cover_post_id UK "VIRTUAL generated: IF(is_cover=1, post_id, NULL)"
         datetime uploaded_at
     }
 
@@ -363,7 +363,7 @@ erDiagram
 3. **Image Storage Contract (`FeedPostImages`, `Recipes.cover_image_url`, `Users.avatar_url`, `Ingredients.image_url`)**
    - Binary image payloads are stored outside InnoDB (local `uploads/` directory in development; S3/MinIO/R2 object storage in deployment).
    - `FeedPostImages` stores the relative `storage_key` (generated UUIDv7 filename after server-side Pillow validation, EXIF stripping, and WebP/JPEG re-encoding) plus `mime_type`, `file_size_bytes`, `width`, and `height`.
-   - `cover_post_id` is a stored generated column (`IF(is_cover = 1, post_id, NULL)`) with a `UNIQUE` constraint so at most one image per post can be marked as cover.
+   - `cover_post_id` is a `VIRTUAL` generated column (`IF(is_cover = 1, post_id, NULL)`) with a `UNIQUE` constraint so at most one image per post can be marked as cover while permitting `ON DELETE CASCADE` from `FeedPosts` (MySQL forbids `ON DELETE CASCADE` on the base column of a `STORED` generated column).
    - `FeedPosts ||--o{ FeedPostImages` supports both photo-attached posts and text-only cook updates.
 4. **Live Pantry-Match & Verified-Cook Feed Integration**
    - Each `FeedPost` links to `Recipes` (allowing feed queries to join the viewer's `PantryItems` and display live "Cookable with your pantry" / shortage counts directly on feed cards) and optionally links `1:1` to `ConsumptionEvents` (marking the post as a **Verified Cook**).

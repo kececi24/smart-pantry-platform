@@ -15,13 +15,23 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
+from io import BytesIO
+from pathlib import Path
 import random
 from typing import Iterator
 import uuid
 
+from PIL import Image, ImageDraw
+
 from smart_pantry.core.identifiers import uuid_to_db
-from smart_pantry.core.images import feed_upload_dir, remove_images
+from smart_pantry.core.images import (
+    STORED_MIME_TYPE,
+    feed_upload_dir,
+    is_valid_storage_key,
+    remove_images,
+)
 from smart_pantry.core.security import hash_password
+from smart_pantry.models.feed import DELETED_COMMENT_BODY
 from smart_pantry.models.pantry import QUANTITY_QUANTUM
 from smart_pantry.seed_data import (
     CURATED_INGREDIENTS,
@@ -1441,8 +1451,458 @@ def load_recipe_benchmark(
     return recipes_inserted, lines_inserted
 
 
-def load_extended_dataset(connection) -> dict[str, int]:
-    """Populate idempotent 1NF allergen/dietary links, follows, saves, and bookmarks."""
+FEED_SAMPLE_CAPTIONS: tuple[str, ...] = (
+    "Cleared two soon-expiring pantry lots tonight and the texture came out great.",
+    "Quick weeknight batch cook with leftover herbs and spices from the top shelf.",
+    "Adjusted seasoning slightly at the end; definite keeper for busy weekdays.",
+    "Used up the last of the open pantry pack before expiration—zero waste!",
+    "Simmered five minutes longer than planned and the flavor deepened nicely.",
+    "First time cooking this from our pantry match list and everyone asked for seconds.",
+    "Light, bright, and came together faster than expected with prep done ahead.",
+    "Great way to stretch fridge produce before the weekend grocery run.",
+    "Paired with roasted vegetables on the side; portions were spot on.",
+    "Tested a smaller portion using compatible mass units and it balanced cleanly.",
+    "Weekend pantry audit complete: reorganized dry goods by expiration date.",
+    "Private kitchen log: tweak salt down slightly on the next batch.",
+)
+
+FEED_SAMPLE_COMMENTS: tuple[str, ...] = (
+    "Looks delicious! Adding this recipe to my saved list for tomorrow.",
+    "Smart way to use up expiring pantry items before they go to waste.",
+    "How did the cook time compare to the recipe estimate?",
+    "The color on that dish looks fantastic—going to try it this weekend.",
+    "Did you swap any herbs or stick closely to the base ingredients?",
+    "Great presentation! Bookmarking this post for Sunday meal prep.",
+    "That matches almost everything already in my fridge right now.",
+    "Love seeing verified cook notes on real pantry batches.",
+)
+
+FEED_SAMPLE_REPLIES: tuple[str, ...] = (
+    "Thanks! It took about five minutes less once everything was chopped.",
+    "Stuck to the base recipe except for a pinch of extra black pepper.",
+    "Hope you enjoy it—works really well with double servings too.",
+    "Exactly why I picked it from the expiry-priority match tab!",
+)
+
+FEED_IMAGE_PALETTES: tuple[tuple[tuple[int, int, int], tuple[int, int, int]], ...] = (
+    ((244, 232, 214), (196, 98, 52)),
+    ((228, 240, 224), (62, 126, 78)),
+    ((246, 236, 222), (176, 118, 44)),
+    ((232, 236, 244), (66, 98, 148)),
+    ((245, 228, 226), (172, 68, 64)),
+    ((236, 242, 236), (52, 112, 92)),
+)
+
+
+@dataclass
+class LightFeedSeedDataset:
+    """Deterministic light cooking-feed dataset aligned with migrations 004, 005, and 007."""
+
+    posts: list[dict]
+    images: list[dict]
+    likes: list[dict]
+    comments: list[dict]
+    bookmarks: list[dict]
+
+    def counts(self) -> dict[str, int]:
+        return {
+            "FeedPosts": len(self.posts),
+            "FeedPostImages": len(self.images),
+            "FeedPostLikes": len(self.likes),
+            "FeedPostComments": len(self.comments),
+            "FeedPostBookmarks": len(self.bookmarks),
+        }
+
+
+def _render_seed_webp(label: str, palette_index: int) -> tuple[bytes, int, int]:
+    """Generate a lightweight, deterministic 640x420 WebP card without EXIF metadata."""
+    width, height = 640, 420
+    bg_color, accent_color = FEED_IMAGE_PALETTES[palette_index % len(FEED_IMAGE_PALETTES)]
+    img = Image.new("RGB", (width, height), bg_color)
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([28, 28, width - 28, height - 28], outline=accent_color, width=5)
+    draw.ellipse([210, 95, 430, 315], fill=accent_color)
+    draw.ellipse([245, 130, 395, 280], fill=bg_color)
+    draw.text((48, 48), "PantryPal Cooking Feed", fill=accent_color)
+    draw.text((48, height - 66), label[:56], fill=accent_color)
+    buf = BytesIO()
+    img.save(buf, format="WEBP", quality=80, method=4)
+    return buf.getvalue(), width, height
+
+
+def generate_light_feed_dataset(
+    *,
+    user_ids: list[bytes],
+    published_recipe_ids: list[int],
+    cooking_events: list[tuple[int, bytes, int]],
+    seed: int = DEFAULT_SEED,
+    reference_date: date = DEFAULT_REFERENCE_DATE,
+) -> LightFeedSeedDataset:
+    """Build a small, realistic cooking-feed dataset honoring all 004/005/007 invariants.
+
+    Args:
+        user_ids: Active member user_id BINARY(16) values.
+        published_recipe_ids: Published recipe_id integers.
+        cooking_events: Tuples of (event_id, user_id_bytes, recipe_id) for cooking events.
+    """
+    if not user_ids or not published_recipe_ids:
+        return LightFeedSeedDataset(posts=[], images=[], likes=[], comments=[], bookmarks=[])
+
+    rng = random.Random(seed + 707)
+    base_ts_ms = int(
+        datetime.combine(reference_date - timedelta(days=14), time(12, 0)).timestamp() * 1000
+    )
+
+    posts: list[dict] = []
+    used_events: set[int] = set()
+    published_set = set(published_recipe_ids)
+
+    # 1. Up to 6 verified-cook public posts tied to real cooking ConsumptionEvents
+    for event_id, ev_user_bytes, ev_recipe_id in cooking_events:
+        if len(posts) >= 6:
+            break
+        if event_id in used_events or ev_recipe_id not in published_set:
+            continue
+        used_events.add(event_id)
+        idx = len(posts)
+        created_at = datetime.combine(
+            reference_date - timedelta(days=12 - idx),
+            time(18 + (idx % 3), (idx * 11) % 60),
+        )
+        posts.append(
+            {
+                "local_id": idx + 1,
+                "author_id_bytes": ev_user_bytes,
+                "recipe_id": ev_recipe_id,
+                "consumption_event_id": event_id,
+                "caption": FEED_SAMPLE_CAPTIONS[idx],
+                "rating": 5 if idx % 2 == 0 else 4,
+                "actual_prep_minutes": 20 + (idx * 5),
+                "visibility": "public",
+                "status": "active",
+                "created_at": created_at,
+                "updated_at": created_at,
+            }
+        )
+
+    # 2. 4 regular public recipe posts (unverified, linked to first published recipes)
+    for offset in range(4):
+        idx = len(posts)
+        author_bytes = user_ids[idx % len(user_ids)]
+        recipe_id = published_recipe_ids[offset % len(published_recipe_ids)]
+        created_at = datetime.combine(
+            reference_date - timedelta(days=max(1, 6 - offset)),
+            time(12 + offset, 15 + offset * 7),
+        )
+        posts.append(
+            {
+                "local_id": idx + 1,
+                "author_id_bytes": author_bytes,
+                "recipe_id": recipe_id,
+                "consumption_event_id": None,
+                "caption": FEED_SAMPLE_CAPTIONS[idx % len(FEED_SAMPLE_CAPTIONS)],
+                "rating": rng.choice([3, 4, 5]),
+                "actual_prep_minutes": rng.choice([15, 25, 35, 45]),
+                "visibility": "public",
+                "status": "active",
+                "created_at": created_at,
+                "updated_at": created_at,
+            }
+        )
+
+    # 3. 1 text-only public cooking note (recipe_id=NULL, rating=NULL)
+    idx = len(posts)
+    note_created = datetime.combine(reference_date - timedelta(days=2), time(11, 30))
+    posts.append(
+        {
+            "local_id": idx + 1,
+            "author_id_bytes": user_ids[0],
+            "recipe_id": None,
+            "consumption_event_id": None,
+            "caption": FEED_SAMPLE_CAPTIONS[10],
+            "rating": None,
+            "actual_prep_minutes": None,
+            "visibility": "public",
+            "status": "active",
+            "created_at": note_created,
+            "updated_at": note_created,
+        }
+    )
+
+    # 4. 1 private post (for visibility filtering verification)
+    idx = len(posts)
+    priv_created = datetime.combine(reference_date - timedelta(days=1), time(20, 10))
+    posts.append(
+        {
+            "local_id": idx + 1,
+            "author_id_bytes": user_ids[0],
+            "recipe_id": published_recipe_ids[0],
+            "consumption_event_id": None,
+            "caption": FEED_SAMPLE_CAPTIONS[11],
+            "rating": 4,
+            "actual_prep_minutes": 30,
+            "visibility": "private",
+            "status": "active",
+            "created_at": priv_created,
+            "updated_at": priv_created,
+        }
+    )
+
+    # 5. Light WebP images (8 images across first 6 public posts: 2 on posts 1-2, 1 on posts 3-6)
+    public_posts = [p for p in posts if p["visibility"] == "public" and p["status"] == "active"]
+    images: list[dict] = []
+    img_counter = 0
+    for p_idx, post in enumerate(public_posts[:6]):
+        n_imgs = 2 if p_idx < 2 else 1
+        for order in range(1, n_imgs + 1):
+            img_counter += 1
+            key = f"{deterministic_uuid7(rng, base_ts_ms + img_counter * 1000).hex}.webp"
+            label = f"Post #{post['local_id']} Photo {order}"
+            data, width, height = _render_seed_webp(label, p_idx + order - 1)
+            images.append(
+                {
+                    "post_local_id": post["local_id"],
+                    "storage_key": key,
+                    "data": data,
+                    "mime_type": STORED_MIME_TYPE,
+                    "file_size_bytes": len(data),
+                    "width": width,
+                    "height": height,
+                    "alt_text": f"Home-cooked dish preview for post {post['local_id']} (photo {order})",
+                    "display_order": order,
+                    "is_cover": 1 if order == 1 else 0,
+                    "uploaded_at": post["created_at"],
+                }
+            )
+
+    # 6. Likes (unique (post_local_id, user_id_bytes) on public posts)
+    likes: list[dict] = []
+    seen_likes: set[tuple[int, bytes]] = set()
+    for p_idx, post in enumerate(public_posts[:8]):
+        n_likes = min(len(user_ids), 3 if p_idx < 4 else 2)
+        for offset in range(n_likes):
+            liker = user_ids[(p_idx + offset) % len(user_ids)]
+            pair = (post["local_id"], liker)
+            if pair in seen_likes:
+                continue
+            seen_likes.add(pair)
+            likes.append(
+                {
+                    "post_local_id": post["local_id"],
+                    "user_id_bytes": liker,
+                    "created_at": post["created_at"] + timedelta(minutes=15 * (offset + 1)),
+                }
+            )
+
+    # 7. Comments: top-level comments + single-level replies on the same post + 1 soft-deleted thread root
+    comments: list[dict] = []
+    next_comment_local_id = 1
+    top_level_by_post: dict[int, int] = {}
+    for p_idx, post in enumerate(public_posts[:6]):
+        commenter = user_ids[(p_idx + 1) % len(user_ids)]
+        is_deleted = 1 if p_idx == 5 else 0
+        cid = next_comment_local_id
+        next_comment_local_id += 1
+        top_level_by_post[post["local_id"]] = cid
+        comments.append(
+            {
+                "local_id": cid,
+                "post_local_id": post["local_id"],
+                "author_id_bytes": commenter,
+                "parent_local_id": None,
+                "body": (
+                    DELETED_COMMENT_BODY
+                    if is_deleted
+                    else FEED_SAMPLE_COMMENTS[p_idx % len(FEED_SAMPLE_COMMENTS)]
+                ),
+                "is_deleted": is_deleted,
+                "created_at": post["created_at"] + timedelta(minutes=30),
+                "updated_at": post["created_at"] + timedelta(minutes=30),
+            }
+        )
+        # Add a second top-level comment on the first 3 posts
+        if p_idx < 3 and len(user_ids) >= 3:
+            cid2 = next_comment_local_id
+            next_comment_local_id += 1
+            comments.append(
+                {
+                    "local_id": cid2,
+                    "post_local_id": post["local_id"],
+                    "author_id_bytes": user_ids[(p_idx + 2) % len(user_ids)],
+                    "parent_local_id": None,
+                    "body": FEED_SAMPLE_COMMENTS[(p_idx + 4) % len(FEED_SAMPLE_COMMENTS)],
+                    "is_deleted": 0,
+                    "created_at": post["created_at"] + timedelta(minutes=45),
+                    "updated_at": post["created_at"] + timedelta(minutes=45),
+                }
+            )
+
+    # Single-level replies to top-level comments on the same post (including 1 under the soft-deleted root)
+    for r_idx, post in enumerate(public_posts[:3] + public_posts[5:6]):
+        parent_cid = top_level_by_post[post["local_id"]]
+        reply_cid = next_comment_local_id
+        next_comment_local_id += 1
+        comments.append(
+            {
+                "local_id": reply_cid,
+                "post_local_id": post["local_id"],
+                "author_id_bytes": post["author_id_bytes"],
+                "parent_local_id": parent_cid,
+                "body": FEED_SAMPLE_REPLIES[r_idx % len(FEED_SAMPLE_REPLIES)],
+                "is_deleted": 0,
+                "created_at": post["created_at"] + timedelta(minutes=75),
+                "updated_at": post["created_at"] + timedelta(minutes=75),
+            }
+        )
+
+    # 8. Bookmarks on public posts
+    bookmarks: list[dict] = []
+    seen_bm: set[tuple[bytes, int]] = set()
+    for p_idx, post in enumerate(public_posts[:6]):
+        for u_offset in (0, 1):
+            if u_offset >= len(user_ids):
+                continue
+            bm_user = user_ids[(u_offset + (p_idx // 3)) % len(user_ids)]
+            pair = (bm_user, post["local_id"])
+            if pair in seen_bm:
+                continue
+            seen_bm.add(pair)
+            bookmarks.append(
+                {
+                    "user_id_bytes": bm_user,
+                    "post_local_id": post["local_id"],
+                    "created_at": post["created_at"] + timedelta(hours=1),
+                }
+            )
+
+    return LightFeedSeedDataset(
+        posts=posts,
+        images=images,
+        likes=likes,
+        comments=comments,
+        bookmarks=bookmarks,
+    )
+
+
+def validate_light_feed_integrity(
+    feed: LightFeedSeedDataset,
+    *,
+    valid_user_ids: set[bytes],
+    valid_recipe_ids: set[int],
+    cooking_event_map: dict[int, tuple[bytes, int]],
+) -> list[str]:
+    """Validate every DB constraint and service invariant on a LightFeedSeedDataset."""
+    errors: list[str] = []
+    post_map: dict[int, dict] = {}
+    seen_events: set[int] = set()
+
+    for post in feed.posts:
+        pid = post["local_id"]
+        post_map[pid] = post
+        if post["author_id_bytes"] not in valid_user_ids:
+            errors.append(f"FeedPost {pid} missing author")
+        if post["recipe_id"] is not None and post["recipe_id"] not in valid_recipe_ids:
+            errors.append(f"FeedPost {pid} references missing recipe")
+        if post["rating"] is not None:
+            if not (1 <= post["rating"] <= 5):
+                errors.append(f"FeedPost {pid} rating out of range")
+            if post["recipe_id"] is None:
+                errors.append(f"FeedPost {pid} has rating without recipe")
+        if post["actual_prep_minutes"] is not None and post["actual_prep_minutes"] <= 0:
+            errors.append(f"FeedPost {pid} nonpositive actual_prep_minutes")
+        if post["consumption_event_id"] is not None:
+            eid = post["consumption_event_id"]
+            if eid in seen_events:
+                errors.append(f"Duplicate FeedPosts.consumption_event_id {eid}")
+            seen_events.add(eid)
+            ev = cooking_event_map.get(eid)
+            if ev is None:
+                errors.append(f"FeedPost {pid} references unknown cooking event {eid}")
+            else:
+                ev_user, ev_recipe = ev
+                if ev_user != post["author_id_bytes"] or ev_recipe != post["recipe_id"]:
+                    errors.append(
+                        f"FeedPost {pid} verified-cook event {eid} mismatches author or recipe"
+                    )
+
+    seen_keys: set[str] = set()
+    seen_post_order: set[tuple[int, int]] = set()
+    seen_covers: set[int] = set()
+    for img in feed.images:
+        pid = img["post_local_id"]
+        if pid not in post_map:
+            errors.append(f"FeedPostImage references unknown post {pid}")
+        if not is_valid_storage_key(img["storage_key"]):
+            errors.append(f"Invalid FeedPostImage storage_key {img['storage_key']}")
+        if img["storage_key"] in seen_keys:
+            errors.append(f"Duplicate storage_key {img['storage_key']}")
+        seen_keys.add(img["storage_key"])
+        order_key = (pid, img["display_order"])
+        if order_key in seen_post_order:
+            errors.append(f"Duplicate (post_id, display_order) {order_key}")
+        seen_post_order.add(order_key)
+        if not (1 <= img["display_order"] <= 4):
+            errors.append(f"Invalid display_order {img['display_order']}")
+        if img["is_cover"] not in (0, 1):
+            errors.append(f"Invalid is_cover {img['is_cover']}")
+        if img["is_cover"] == 1:
+            if pid in seen_covers:
+                errors.append(f"Multiple cover images for post {pid}")
+            seen_covers.add(pid)
+        if img["file_size_bytes"] <= 0 or img["file_size_bytes"] > 5_242_880:
+            errors.append(f"Invalid file_size_bytes {img['file_size_bytes']}")
+        if img["width"] <= 0 or img["height"] <= 0:
+            errors.append("Invalid image dimensions")
+
+    seen_likes: set[tuple[int, bytes]] = set()
+    for like in feed.likes:
+        key = (like["post_local_id"], like["user_id_bytes"])
+        if key in seen_likes:
+            errors.append(f"Duplicate FeedPostLikes {key}")
+        seen_likes.add(key)
+        if like["post_local_id"] not in post_map or like["user_id_bytes"] not in valid_user_ids:
+            errors.append(f"Invalid FeedPostLikes FK {key}")
+
+    comment_map = {c["local_id"]: c for c in feed.comments}
+    for comment in feed.comments:
+        cid = comment["local_id"]
+        if comment["post_local_id"] not in post_map:
+            errors.append(f"Comment {cid} missing post")
+        if comment["author_id_bytes"] not in valid_user_ids:
+            errors.append(f"Comment {cid} missing author")
+        if not (1 <= len(comment["body"].strip()) <= 1000):
+            errors.append(f"Comment {cid} invalid body length")
+        parent_id = comment["parent_local_id"]
+        if parent_id is not None:
+            parent = comment_map.get(parent_id)
+            if parent is None:
+                errors.append(f"Comment {cid} missing parent {parent_id}")
+            else:
+                if parent["post_local_id"] != comment["post_local_id"]:
+                    errors.append(f"Comment {cid} parent {parent_id} belongs to another post")
+                if parent["parent_local_id"] is not None:
+                    errors.append(f"Comment {cid} exceeds 1-level reply nesting")
+
+    seen_bm: set[tuple[bytes, int]] = set()
+    for bm in feed.bookmarks:
+        key = (bm["user_id_bytes"], bm["post_local_id"])
+        if key in seen_bm:
+            errors.append(f"Duplicate FeedPostBookmarks {key}")
+        seen_bm.add(key)
+        if bm["post_local_id"] not in post_map or bm["user_id_bytes"] not in valid_user_ids:
+            errors.append(f"Invalid FeedPostBookmarks FK {key}")
+
+    return errors
+
+
+def load_extended_dataset(
+    connection,
+    *,
+    seed: int = DEFAULT_SEED,
+    reference_date: date = DEFAULT_REFERENCE_DATE,
+    upload_dir: Path | None = None,
+) -> dict[str, int]:
+    """Populate idempotent 1NF allergen/dietary links, light cooking feed, follows, saves, and bookmarks."""
     allergen_rules: dict[str, tuple[tuple[str, str], ...]] = {
         "flour": (("gluten", "contains"),),
         "wheat": (("gluten", "contains"),),
@@ -1476,10 +1936,16 @@ def load_extended_dataset(connection) -> dict[str, int]:
     counts = {
         "IngredientAllergens": 0,
         "IngredientDietaryTags": 0,
+        "FeedPosts": 0,
+        "FeedPostImages": 0,
+        "FeedPostLikes": 0,
+        "FeedPostComments": 0,
         "UserFollows": 0,
         "SavedRecipes": 0,
         "FeedPostBookmarks": 0,
     }
+    target_upload_dir = feed_upload_dir(upload_dir)
+    written_image_keys: list[str] = []
     try:
         with connection.cursor() as cursor:
             cursor.execute("SELECT allergen_id, slug FROM Allergens")
@@ -1538,34 +2004,214 @@ def load_extended_dataset(connection) -> dict[str, int]:
                 counts["IngredientDietaryTags"] = cursor.rowcount
 
             cursor.execute(
-                "SELECT user_id FROM Users WHERE role = 'member' AND is_active = 1 ORDER BY normalized_email ASC LIMIT 10"
+                "SELECT user_id FROM Users WHERE role = 'member' AND is_active = 1 ORDER BY normalized_email ASC LIMIT 12"
             )
             users = [bytes(r["user_id"]) for r in cursor.fetchall()]
             cursor.execute(
-                "SELECT recipe_id FROM Recipes WHERE status = 'published' ORDER BY recipe_id ASC LIMIT 10"
+                "SELECT recipe_id FROM Recipes WHERE status = 'published' ORDER BY recipe_id ASC LIMIT 160"
             )
             recipes = [int(r["recipe_id"]) for r in cursor.fetchall()]
+
+            # Light cooking-feed seeding (idempotent: only populates when FeedPosts is empty)
+            cursor.execute("SELECT COUNT(*) AS cnt FROM FeedPosts")
+            existing_feed_posts = int((cursor.fetchone() or {}).get("cnt") or 0)
+            if existing_feed_posts == 0 and users and recipes:
+                cursor.execute(
+                    """
+                    SELECT e.event_id, e.user_id, e.recipe_id
+                    FROM ConsumptionEvents e
+                    JOIN Recipes r ON r.recipe_id = e.recipe_id AND r.status = 'published'
+                    JOIN Users u ON u.user_id = e.user_id AND u.is_active = 1
+                    WHERE e.event_type = 'cooking' AND e.recipe_id IS NOT NULL
+                    ORDER BY e.event_id ASC
+                    LIMIT 20
+                    """
+                )
+                cooking_events = [
+                    (int(r["event_id"]), bytes(r["user_id"]), int(r["recipe_id"]))
+                    for r in cursor.fetchall()
+                ]
+                light_feed = generate_light_feed_dataset(
+                    user_ids=users,
+                    published_recipe_ids=recipes,
+                    cooking_events=cooking_events,
+                    seed=seed,
+                    reference_date=reference_date,
+                )
+
+                local_to_db_post: dict[int, int] = {}
+                for post in light_feed.posts:
+                    cursor.execute(
+                        """
+                        INSERT INTO FeedPosts (
+                            author_id, recipe_id, consumption_event_id, caption,
+                            rating, actual_prep_minutes, visibility, status,
+                            created_at, updated_at
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            post["author_id_bytes"],
+                            post["recipe_id"],
+                            post["consumption_event_id"],
+                            post["caption"],
+                            post["rating"],
+                            post["actual_prep_minutes"],
+                            post["visibility"],
+                            post["status"],
+                            post["created_at"],
+                            post["updated_at"],
+                        ),
+                    )
+                    local_to_db_post[post["local_id"]] = int(cursor.lastrowid)
+                counts["FeedPosts"] = len(local_to_db_post)
+
+                if light_feed.images:
+                    target_upload_dir.mkdir(parents=True, exist_ok=True)
+                    for img in light_feed.images:
+                        db_post_id = local_to_db_post[img["post_local_id"]]
+                        cursor.execute(
+                            """
+                            INSERT INTO FeedPostImages (
+                                post_id, storage_key, mime_type, file_size_bytes,
+                                width, height, alt_text, display_order, is_cover,
+                                uploaded_at
+                            )
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            """,
+                            (
+                                db_post_id,
+                                img["storage_key"],
+                                img["mime_type"],
+                                img["file_size_bytes"],
+                                img["width"],
+                                img["height"],
+                                img["alt_text"],
+                                img["display_order"],
+                                img["is_cover"],
+                                img["uploaded_at"],
+                            ),
+                        )
+                        dest = target_upload_dir / img["storage_key"]
+                        if not dest.exists():
+                            dest.write_bytes(img["data"])
+                            written_image_keys.append(img["storage_key"])
+                    counts["FeedPostImages"] = len(light_feed.images)
+
+                if light_feed.likes:
+                    cursor.executemany(
+                        """
+                        INSERT IGNORE INTO FeedPostLikes (post_id, user_id, created_at)
+                        VALUES (%s, %s, %s)
+                        """,
+                        [
+                            (
+                                local_to_db_post[like["post_local_id"]],
+                                like["user_id_bytes"],
+                                like["created_at"],
+                            )
+                            for like in light_feed.likes
+                        ],
+                    )
+                    counts["FeedPostLikes"] = cursor.rowcount
+
+                local_to_db_comment: dict[int, int] = {}
+                for comment in light_feed.comments:
+                    parent_db_id = (
+                        local_to_db_comment[comment["parent_local_id"]]
+                        if comment["parent_local_id"] is not None
+                        else None
+                    )
+                    cursor.execute(
+                        """
+                        INSERT INTO FeedPostComments (
+                            post_id, author_id, parent_comment_id, body,
+                            is_deleted, created_at, updated_at
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            local_to_db_post[comment["post_local_id"]],
+                            comment["author_id_bytes"],
+                            parent_db_id,
+                            comment["body"],
+                            comment["is_deleted"],
+                            comment["created_at"],
+                            comment["updated_at"],
+                        ),
+                    )
+                    local_to_db_comment[comment["local_id"]] = int(cursor.lastrowid)
+                counts["FeedPostComments"] = len(local_to_db_comment)
+
+                if light_feed.bookmarks:
+                    cursor.executemany(
+                        """
+                        INSERT IGNORE INTO FeedPostBookmarks (user_id, post_id, created_at)
+                        VALUES (%s, %s, %s)
+                        """,
+                        [
+                            (
+                                bm["user_id_bytes"],
+                                local_to_db_post[bm["post_local_id"]],
+                                bm["created_at"],
+                            )
+                            for bm in light_feed.bookmarks
+                        ],
+                    )
+                    counts["FeedPostBookmarks"] = cursor.rowcount
+
             cursor.execute(
-                "SELECT post_id FROM FeedPosts WHERE status = 'active' AND visibility = 'public' ORDER BY post_id ASC LIMIT 5"
+                """
+                SELECT post_id, recipe_id
+                FROM FeedPosts
+                WHERE status = 'active' AND visibility = 'public'
+                ORDER BY post_id ASC
+                LIMIT 20
+                """
             )
-            posts = [int(r["post_id"]) for r in cursor.fetchall()]
+            public_post_rows = cursor.fetchall()
+            post_by_recipe: dict[int, int] = {}
+            public_post_ids: list[int] = []
+            for row in public_post_rows:
+                pid = int(row["post_id"])
+                public_post_ids.append(pid)
+                if row["recipe_id"] is not None:
+                    post_by_recipe.setdefault(int(row["recipe_id"]), pid)
 
             if len(users) >= 4:
-                follows = [(users[0], users[1]), (users[0], users[2]), (users[1], users[0]), (users[1], users[2])]
+                follows = [
+                    (users[0], users[1]),
+                    (users[0], users[2]),
+                    (users[1], users[0]),
+                    (users[1], users[2]),
+                    (users[2], users[0]),
+                    (users[3], users[0]),
+                ]
                 cursor.executemany(
                     "INSERT IGNORE INTO UserFollows (follower_id, followee_id) VALUES (%s, %s)",
                     follows,
                 )
                 counts["UserFollows"] = cursor.rowcount
+
             if users and recipes:
-                saves = [(users[0], r_id, posts[0] if posts and idx == 0 else None) for idx, r_id in enumerate(recipes[:4])]
+                # Pair source_post_id ONLY with an active public post referencing the same recipe_id
+                candidate_recipes = list(dict.fromkeys([*post_by_recipe.keys(), *recipes[:6]]))[:6]
+                saves: list[tuple[bytes, int, int | None]] = []
+                for idx, r_id in enumerate(candidate_recipes[:4]):
+                    saves.append((users[0], r_id, post_by_recipe.get(r_id)))
+                if len(users) >= 2:
+                    for r_id in candidate_recipes[1:3]:
+                        saves.append((users[1], r_id, post_by_recipe.get(r_id)))
                 cursor.executemany(
                     "INSERT IGNORE INTO SavedRecipes (user_id, recipe_id, source_post_id) VALUES (%s, %s, %s)",
                     saves,
                 )
                 counts["SavedRecipes"] = cursor.rowcount
-            if len(users) >= 2 and posts:
-                bookmarks = [(users[0], p_id) for p_id in posts] + [(users[1], p_id) for p_id in posts[:1]]
+
+            if existing_feed_posts > 0 and len(users) >= 2 and public_post_ids:
+                bookmarks = [
+                    (users[0], p_id) for p_id in public_post_ids[:5]
+                ] + [(users[1], p_id) for p_id in public_post_ids[:2]]
                 cursor.executemany(
                     "INSERT IGNORE INTO FeedPostBookmarks (user_id, post_id) VALUES (%s, %s)",
                     bookmarks,
@@ -1574,5 +2220,6 @@ def load_extended_dataset(connection) -> dict[str, int]:
         connection.commit()
     except Exception:
         connection.rollback()
+        remove_images(target_upload_dir, written_image_keys)
         raise
     return counts

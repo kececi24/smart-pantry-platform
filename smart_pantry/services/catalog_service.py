@@ -250,6 +250,7 @@ class CatalogService:
         command: IngredientCommand,
         *,
         created_by: uuid.UUID | None = None,
+        verified_by: uuid.UUID | None = None,
         allergen_relations: list[tuple[int, str]] | None = None,
         dietary_tag_ids: list[int] | None = None,
     ) -> Ingredient:
@@ -260,7 +261,17 @@ class CatalogService:
                     "The selected default unit does not exist.",
                     field_errors={"default_unit_id": "Choose an existing default unit."},
                 )
-            created = self.ingredient_repo.create(conn, command, created_by=created_by)
+            if isinstance(self.ingredient_repo, IngredientRepository):
+                created = self.ingredient_repo.create(
+                    conn,
+                    command,
+                    created_by=created_by,
+                    verified_by=verified_by,
+                )
+            else:
+                created = self.ingredient_repo.create(
+                    conn, command, created_by=created_by
+                )
             if allergen_relations is not None and hasattr(
                 self.ingredient_repo, "replace_ingredient_allergens"
             ):
@@ -281,6 +292,8 @@ class CatalogService:
         command: IngredientCommand,
         *,
         updated_by: uuid.UUID | None = None,
+        is_verified: bool | None = None,
+        verified_by: uuid.UUID | None = None,
         allergen_relations: list[tuple[int, str]] | None = None,
         dietary_tag_ids: list[int] | None = None,
     ) -> Ingredient:
@@ -306,7 +319,12 @@ class CatalogService:
                 )
             if isinstance(self.ingredient_repo, IngredientRepository):
                 updated = self.ingredient_repo.update(
-                    conn, ingredient_id, command, updated_by=updated_by
+                    conn,
+                    ingredient_id,
+                    command,
+                    updated_by=updated_by,
+                    is_verified=is_verified,
+                    verified_by=verified_by,
                 )
             else:
                 updated = self.ingredient_repo.update(conn, ingredient_id, command)
@@ -324,6 +342,25 @@ class CatalogService:
                     conn, ingredient_id, dietary_tag_ids
                 )
             return self._hydrate_ingredient_tags(conn, updated)
+
+    def verify_ingredient(
+        self,
+        ingredient_id: int,
+        *,
+        verified_by: uuid.UUID,
+    ) -> Ingredient:
+        with transaction(self._conn()) as conn:
+            existing = self.ingredient_repo.get(conn, ingredient_id)
+            if existing is None:
+                raise NotFoundError("Ingredient not found.")
+            if hasattr(self.ingredient_repo, "set_verified"):
+                verified = self.ingredient_repo.set_verified(
+                    conn, ingredient_id, verified_by=verified_by
+                )
+            else:
+                verified = replace(existing, is_verified=True, verified_by=verified_by)
+            assert verified is not None
+            return self._hydrate_ingredient_tags(conn, verified)
 
     def delete_ingredient(self, ingredient_id: int) -> None:
         with transaction(self._conn()) as conn:

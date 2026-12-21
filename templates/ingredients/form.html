@@ -204,6 +204,15 @@
           </div>
         </details>
 
+        {% if mode == 'edit' %}
+          <div class="field mt-4">
+            <label class="checkbox">
+              <input type="checkbox" name="is_verified" value="1" {% if form_data.get('is_verified') %}checked{% endif %}>
+              Verified canonical ingredient
+            </label>
+          </div>
+        {% endif %}
+
         <div class="buttons mt-5">
           <button class="button is-success" type="submit">{% if mode == 'edit' %}Save changes{% elif mode == 'custom' %}Add custom ingredient{% else %}Create ingredient{% endif %}</button>
           <a class="button is-light" href="{% if mode == 'edit' %}{{ url_for('ingredients.detail', ingredient_id=ingredient.ingredient_id) }}{% elif next_url %}{{ next_url }}{% else %}{{ url_for('ingredients.index') }}{% endif %}">Cancel</a>

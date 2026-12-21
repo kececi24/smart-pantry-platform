@@ -366,6 +366,8 @@ class Ingredient:
     default_shelf_life_days: int | None = None
     is_perishable: bool = False
     is_verified: bool = False
+    verified_by: uuid.UUID | None = None
+    verified_at: datetime | None = None
     status: str = "active"
     calories_kcal: Decimal | None = None
     protein_g: Decimal | None = None
@@ -392,6 +394,8 @@ class Ingredient:
             "default_shelf_life_days": self.default_shelf_life_days,
             "is_perishable": self.is_perishable,
             "is_verified": self.is_verified,
+            "verified_by": str(self.verified_by) if self.verified_by else None,
+            "verified_at": self.verified_at.isoformat() if self.verified_at else None,
             "status": self.status,
             "calories_kcal": format_quantity(self.calories_kcal) if self.calories_kcal is not None else None,
             "protein_g": format_quantity(self.protein_g) if self.protein_g is not None else None,

@@ -244,8 +244,39 @@ class AccountService:
     ) -> UserPreference:
         """Update scalar preference settings, default units, and dietary tags atomically (FR-03)."""
         days, sort_order = validate_preferences(expiry_alert_days, preferred_sort_order)
+        for field_name, unit_id, label in (
+            ("default_mass_unit_id", default_mass_unit_id, "mass"),
+            ("default_volume_unit_id", default_volume_unit_id, "volume"),
+        ):
+            if unit_id is not None and (
+                not isinstance(unit_id, int) or isinstance(unit_id, bool) or unit_id <= 0
+            ):
+                raise ValidationError(
+                    f"Default {label} unit must be a valid {label} measurement unit.",
+                    field_errors={field_name: f"Choose a valid {label} unit."},
+                )
 
         with transaction(connection) as conn:
+            if default_mass_unit_id is not None:
+                mass_type = PreferenceRepository.get_active_unit_measurement_type(
+                    conn, default_mass_unit_id
+                )
+                if mass_type != "mass":
+                    raise ValidationError(
+                        "Default mass unit must be an active mass measurement unit.",
+                        field_errors={"default_mass_unit_id": "Choose a valid mass unit."},
+                    )
+            if default_volume_unit_id is not None:
+                volume_type = PreferenceRepository.get_active_unit_measurement_type(
+                    conn, default_volume_unit_id
+                )
+                if volume_type != "volume":
+                    raise ValidationError(
+                        "Default volume unit must be an active volume measurement unit.",
+                        field_errors={
+                            "default_volume_unit_id": "Choose a valid volume unit."
+                        },
+                    )
             PreferenceRepository.update_for_user(
                 conn,
                 user_id,

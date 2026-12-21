@@ -124,6 +124,12 @@
     {% if current_user() and current_user().role == 'admin' %}
       <div class="box">
         <h2 class="title is-5">Catalog administration</h2>
+        {% if not detail.ingredient.is_verified %}
+          <form class="mb-4" method="post" action="{{ url_for('ingredients.verify', ingredient_id=detail.ingredient.ingredient_id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="button is-success is-light" type="submit">Mark as verified</button>
+          </form>
+        {% endif %}
         {% if detail.references.total > 0 %}
           <p class="mb-3">
             This ingredient is currently referenced by

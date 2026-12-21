@@ -38,6 +38,7 @@ from smart_pantry.models.recipe import (
     validate_tag_ids,
     validate_title,
 )
+from smart_pantry.repositories.feed_repository import FeedRepository
 from smart_pantry.repositories.preference_repository import PreferenceRepository
 from smart_pantry.repositories.recipe_repository import RecipeRepository
 from smart_pantry.repositories.user_repository import UserRepository
@@ -483,12 +484,31 @@ class RecipeService:
         connection=None,
     ) -> None:
         checked_id = _positive_int(recipe_id, "recipe_id")
+        checked_post_id = (
+            _positive_int(source_post_id, "source_post_id")
+            if source_post_id is not None
+            else None
+        )
         with transaction(connection) as conn:
             recipe = RecipeRepository.get_by_id(conn, checked_id)
             if recipe is None or (not recipe.is_published and recipe.author_id != user_id):
                 raise NotFoundError("Recipe not found.")
+            if checked_post_id is not None:
+                post = FeedRepository.get_visible_post(conn, user_id, checked_post_id)
+                if post is None:
+                    raise ValidationError(
+                        "Source post does not exist or is not visible to you.",
+                        field_errors={"source_post_id": "Choose a visible feed post."},
+                    )
+                if post.recipe_id != checked_id:
+                    raise ValidationError(
+                        "Source post does not link to this recipe.",
+                        field_errors={
+                            "source_post_id": "Source post must reference the same recipe."
+                        },
+                    )
             RecipeRepository.save_recipe(
-                conn, user_id, checked_id, source_post_id=source_post_id
+                conn, user_id, checked_id, source_post_id=checked_post_id
             )
 
     @staticmethod

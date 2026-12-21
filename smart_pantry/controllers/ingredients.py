@@ -161,6 +161,10 @@ def _ingredient_form_data(
                 str(payload.get("is_perishable") or "").lower()
                 in {"1", "true", "yes", "on"}
             ),
+            "is_verified": bool(
+                str(payload.get("is_verified") or "").lower()
+                in {"1", "true", "yes", "on"}
+            ),
             "calories_kcal": str(payload.get("calories_kcal") or ""),
             "protein_g": str(payload.get("protein_g") or ""),
             "carbohydrate_g": str(payload.get("carbohydrate_g") or ""),
@@ -184,6 +188,7 @@ def _ingredient_form_data(
                 else ""
             ),
             "is_perishable": ingredient.is_perishable,
+            "is_verified": ingredient.is_verified,
             "calories_kcal": (
                 format_quantity(ingredient.calories_kcal)
                 if ingredient.calories_kcal is not None
@@ -220,6 +225,7 @@ def _ingredient_form_data(
         "default_storage_type": "",
         "default_shelf_life_days": "",
         "is_perishable": False,
+        "is_verified": False,
         "calories_kcal": "",
         "protein_g": "",
         "carbohydrate_g": "",
@@ -345,6 +351,7 @@ def _handle_create_ingredient(*, mode: str):
         created = service.create_ingredient(
             command,
             created_by=user.user_id if user else None,
+            verified_by=(user.user_id if (user and mode == "create") else None),
             allergen_relations=allergen_pairs,
             dietary_tag_ids=dietary_tag_ids,
         )
@@ -437,10 +444,25 @@ def edit(ingredient_id: int):
     try:
         command = IngredientCommand.from_mapping(payload)
         user = current_user()
+        if request.is_json:
+            if "is_verified" in payload:
+                is_verified_flag: bool | None = (
+                    str(payload.get("is_verified") or "").lower()
+                    in {"1", "true", "yes", "on"}
+                )
+            else:
+                is_verified_flag = None
+        else:
+            is_verified_flag = (
+                str(payload.get("is_verified") or "").lower()
+                in {"1", "true", "yes", "on"}
+            )
         updated = service.update_ingredient(
             ingredient_id,
             command,
             updated_by=user.user_id if user else None,
+            is_verified=is_verified_flag,
+            verified_by=(user.user_id if (user and is_verified_flag) else None),
             allergen_relations=allergen_pairs,
             dietary_tag_ids=dietary_tag_ids,
         )
@@ -471,6 +493,23 @@ def edit(ingredient_id: int):
 
     flash(f'Ingredient "{updated.name}" updated.', "success")
     return redirect(url_for("ingredients.detail", ingredient_id=updated.ingredient_id))
+
+
+@ingredients_bp.route("/<int:ingredient_id>/verify", methods=["POST"])
+@role_required("admin")
+def verify(ingredient_id: int):
+    """Mark an ingredient as admin-verified (Admin only)."""
+    validate_csrf()
+    user = current_user()
+    assert user is not None
+    service = _catalog_service()
+    verified = service.verify_ingredient(ingredient_id, verified_by=user.user_id)
+
+    if wants_json_response():
+        return jsonify({"ingredient": verified.to_dict()}), 200
+
+    flash(f'Ingredient "{verified.name}" marked as verified.', "success")
+    return redirect(url_for("ingredients.detail", ingredient_id=ingredient_id))
 
 
 @ingredients_bp.route("/<int:ingredient_id>/delete", methods=["POST"])

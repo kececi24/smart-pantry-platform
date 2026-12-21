@@ -52,6 +52,8 @@ def _opt_decimal(value: object) -> Decimal | None:
 def _row_to_ingredient(row: dict) -> Ingredient:
     raw_creator = row.get("created_by")
     creator = uuid_from_db(bytes(raw_creator)) if raw_creator is not None else None
+    raw_verifier = row.get("verified_by")
+    verifier = uuid_from_db(bytes(raw_verifier)) if raw_verifier is not None else None
     raw_shelf_life = row.get("default_shelf_life_days")
     return Ingredient(
         ingredient_id=int(row["ingredient_id"]),
@@ -72,6 +74,8 @@ def _row_to_ingredient(row: dict) -> Ingredient:
         ),
         is_perishable=bool(row.get("is_perishable") or 0),
         is_verified=bool(row.get("is_verified") or 0),
+        verified_by=verifier,
+        verified_at=row.get("verified_at"),
         status=str(row.get("status") or "active"),
         calories_kcal=_opt_decimal(row.get("calories_kcal")),
         protein_g=_opt_decimal(row.get("protein_g")),
@@ -94,6 +98,8 @@ _INGREDIENT_SELECT_COLUMNS = """
     i.default_shelf_life_days,
     i.is_perishable,
     i.is_verified,
+    i.verified_by,
+    i.verified_at,
     i.status,
     i.calories_kcal,
     i.protein_g,
@@ -203,23 +209,34 @@ class UnitRepository:
         )
 
     def create(self, connection, command: UnitCommand) -> Unit:
+        is_base = 1 if command.base_multiplier == Decimal("1") else 0
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
-                    INSERT INTO Units (symbol, full_name, measurement_type, base_multiplier)
-                    VALUES (%s, %s, %s, %s)
+                    INSERT INTO Units (
+                        symbol, full_name, measurement_type, base_multiplier, is_base_unit
+                    )
+                    VALUES (%s, %s, %s, %s, %s)
                     """,
                     (
                         command.symbol,
                         command.full_name,
                         command.measurement_type,
                         command.base_multiplier,
+                        is_base,
                     ),
                 )
                 unit_id = int(cursor.lastrowid)
         except Exception as exc:
             if _mysql_error_code(exc) == 1062:
+                if "uq_units_base_dimension" in str(exc) or "base_dimension_key" in str(exc):
+                    raise ConflictError(
+                        f"A base unit (multiplier 1) already exists for {command.measurement_type}.",
+                        field_errors={
+                            "base_multiplier": "Each measurement dimension can have only one base unit."
+                        },
+                    ) from exc
                 raise ConflictError(
                     "A unit with that symbol or full name already exists.",
                     field_errors={"symbol": "Unit symbol and full name must be unique."},
@@ -230,6 +247,7 @@ class UnitRepository:
         return created
 
     def update(self, connection, unit_id: int, command: UnitCommand) -> Unit | None:
+        is_base = 1 if command.base_multiplier == Decimal("1") else 0
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -238,7 +256,8 @@ class UnitRepository:
                     SET symbol = %s,
                         full_name = %s,
                         measurement_type = %s,
-                        base_multiplier = %s
+                        base_multiplier = %s,
+                        is_base_unit = %s
                     WHERE unit_id = %s
                     """,
                     (
@@ -246,11 +265,19 @@ class UnitRepository:
                         command.full_name,
                         command.measurement_type,
                         command.base_multiplier,
+                        is_base,
                         unit_id,
                     ),
                 )
         except Exception as exc:
             if _mysql_error_code(exc) == 1062:
+                if "uq_units_base_dimension" in str(exc) or "base_dimension_key" in str(exc):
+                    raise ConflictError(
+                        f"A base unit (multiplier 1) already exists for {command.measurement_type}.",
+                        field_errors={
+                            "base_multiplier": "Each measurement dimension can have only one base unit."
+                        },
+                    ) from exc
                 raise ConflictError(
                     "A unit with that symbol or full name already exists.",
                     field_errors={"symbol": "Unit symbol and full name must be unique."},
@@ -418,8 +445,11 @@ class IngredientRepository:
         command: IngredientCommand,
         *,
         created_by: uuid.UUID | None = None,
+        verified_by: uuid.UUID | None = None,
     ) -> Ingredient:
         creator_bytes = uuid_to_db(created_by) if created_by is not None else None
+        verifier_bytes = uuid_to_db(verified_by) if verified_by is not None else None
+        is_verified = 1 if verified_by is not None else 0
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -428,10 +458,15 @@ class IngredientRepository:
                         name, category, default_unit_id, created_by,
                         description, barcode, brand, default_storage_type,
                         default_shelf_life_days, is_perishable,
+                        is_verified, verified_by, verified_at,
                         calories_kcal, protein_g, carbohydrate_g, fat_g,
                         nutrition_basis_quantity
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    VALUES (
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                        %s, %s, IF(%s = 1, CURRENT_TIMESTAMP(6), NULL),
+                        %s, %s, %s, %s, %s
+                    )
                     """,
                     (
                         command.name,
@@ -444,6 +479,9 @@ class IngredientRepository:
                         command.default_storage_type,
                         command.default_shelf_life_days,
                         1 if command.is_perishable else 0,
+                        is_verified,
+                        verifier_bytes,
+                        is_verified,
                         command.calories_kcal,
                         command.protein_g,
                         command.carbohydrate_g,
@@ -473,12 +511,28 @@ class IngredientRepository:
         command: IngredientCommand,
         *,
         updated_by: uuid.UUID | None = None,
+        is_verified: bool | None = None,
+        verified_by: uuid.UUID | None = None,
     ) -> Ingredient | None:
         updater_bytes = uuid_to_db(updated_by) if updated_by is not None else None
+        verifier_bytes = uuid_to_db(verified_by) if verified_by is not None else None
+        verify_clause = ""
+        verify_params: list[object] = []
+        if is_verified is True:
+            verify_clause = """,
+                        is_verified = 1,
+                        verified_by = COALESCE(verified_by, %s),
+                        verified_at = COALESCE(verified_at, CURRENT_TIMESTAMP(6))"""
+            verify_params.append(verifier_bytes)
+        elif is_verified is False:
+            verify_clause = """,
+                        is_verified = 0,
+                        verified_by = NULL,
+                        verified_at = NULL"""
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    """
+                    f"""
                     UPDATE Ingredients
                     SET name = %s,
                         category = %s,
@@ -494,7 +548,7 @@ class IngredientRepository:
                         carbohydrate_g = %s,
                         fat_g = %s,
                         nutrition_basis_quantity = %s,
-                        updated_by = COALESCE(%s, updated_by)
+                        updated_by = COALESCE(%s, updated_by){verify_clause}
                     WHERE ingredient_id = %s
                     """,
                     (
@@ -513,6 +567,7 @@ class IngredientRepository:
                         command.fat_g,
                         command.nutrition_basis_quantity,
                         updater_bytes,
+                        *verify_params,
                         ingredient_id,
                     ),
                 )
@@ -526,6 +581,28 @@ class IngredientRepository:
                     field_errors={"default_unit_id": "Choose an existing default unit."},
                 ) from exc
             raise
+        return self.get(connection, ingredient_id)
+
+    def set_verified(
+        self,
+        connection,
+        ingredient_id: int,
+        *,
+        verified_by: uuid.UUID,
+    ) -> Ingredient | None:
+        verifier_bytes = uuid_to_db(verified_by)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE Ingredients
+                SET is_verified = 1,
+                    verified_by = %s,
+                    verified_at = CURRENT_TIMESTAMP(6),
+                    updated_by = %s
+                WHERE ingredient_id = %s
+                """,
+                (verifier_bytes, verifier_bytes, ingredient_id),
+            )
         return self.get(connection, ingredient_id)
 
     def list_allergens(self, connection) -> list[Allergen]:

@@ -18,6 +18,7 @@ from smart_pantry.core.database import connect_from_config
 from smart_pantry.core.errors import ConflictError, NotFoundError, ValidationError
 from smart_pantry.core.identifiers import new_uuid7, uuid_to_db
 from smart_pantry.core.migration_runner import discover_migrations
+from smart_pantry.models.feed import FeedPost
 from smart_pantry.models.pantry import (
     Allergen,
     Ingredient,
@@ -28,14 +29,26 @@ from smart_pantry.models.pantry import (
     PantryLotCommand,
     SplitLotCommand,
     Unit,
+    UnitCommand,
 )
 from smart_pantry.models.recipe import Recipe, RecipeDetail, RecipeIngredient
-from smart_pantry.repositories.catalog_repository import IngredientRepository
+from smart_pantry.repositories.catalog_repository import (
+    IngredientRepository,
+    UnitRepository,
+)
+from smart_pantry.repositories.feed_repository import FeedRepository
+from smart_pantry.repositories.preference_repository import PreferenceRepository
 from smart_pantry.repositories.recipe_repository import RecipeRepository
 from smart_pantry.seed_generator import (
+    DEFAULT_REFERENCE_DATE,
+    DEFAULT_SEED,
+    generate_functional_dataset,
+    generate_light_feed_dataset,
     load_extended_dataset,
     reset_seeded_tables,
+    validate_light_feed_integrity,
 )
+from smart_pantry.services.account_service import AccountService
 from smart_pantry.services.catalog_service import CatalogService
 from smart_pantry.services.pantry_service import PantryService
 from smart_pantry.services.recipe_service import RecipeService
@@ -549,6 +562,576 @@ class ExtendedOfflineWorkflowTests(unittest.TestCase):
             mock_tx.return_value.__enter__.return_value = _DummyConn()
             with self.assertRaises(ConflictError):
                 RecipeService.remove_ingredient(self.user_id, 12, 2)
+
+    def test_save_recipe_validates_source_post_id_visibility_and_recipe_match(self):
+        published_recipe = Recipe(
+            recipe_id=12,
+            author_id=self.other_id,
+            title="Lentil Stew",
+            instructions="Simmer gently.",
+            base_servings=2,
+            prep_time_in_minutes=10,
+            status="published",
+        )
+        matching_post = FeedPost(
+            post_id=77,
+            author_id=self.other_id,
+            author_name="Other Cook",
+            recipe_id=12,
+            recipe_title="Lentil Stew",
+            consumption_event_id=None,
+            caption="Great stew",
+            rating=5,
+            actual_prep_minutes=12,
+            visibility="public",
+            status="active",
+            created_at=datetime(2026, 12, 1, 12, 0, 0),
+            updated_at=datetime(2026, 12, 1, 12, 0, 0),
+        )
+        wrong_recipe_post = FeedPost(
+            post_id=78,
+            author_id=self.other_id,
+            author_name="Other Cook",
+            recipe_id=99,
+            recipe_title="Other Dish",
+            consumption_event_id=None,
+            caption="Different recipe",
+            rating=4,
+            actual_prep_minutes=15,
+            visibility="public",
+            status="active",
+            created_at=datetime(2026, 12, 1, 12, 0, 0),
+            updated_at=datetime(2026, 12, 1, 12, 0, 0),
+        )
+        # Non-positive or bool source_post_id rejected immediately
+        for bad_post_id in (0, -3, True):
+            with self.assertRaises(ValidationError):
+                RecipeService.save_recipe(
+                    self.user_id, 12, source_post_id=bad_post_id, connection=_DummyConn()
+                )
+
+        with (
+            patch(
+                "smart_pantry.services.recipe_service.RecipeRepository.get_by_id",
+                return_value=published_recipe,
+            ),
+            patch(
+                "smart_pantry.services.recipe_service.RecipeRepository.save_recipe"
+            ) as mock_save,
+        ):
+            # Missing or invisible post -> ValidationError
+            with patch(
+                "smart_pantry.services.recipe_service.FeedRepository.get_visible_post",
+                return_value=None,
+            ):
+                with self.assertRaises(ValidationError) as ctx_missing:
+                    RecipeService.save_recipe(
+                        self.user_id, 12, source_post_id=999, connection=_DummyConn()
+                    )
+                self.assertIn("source_post_id", ctx_missing.exception.field_errors)
+
+            # Post linking to a different recipe -> ValidationError
+            with patch(
+                "smart_pantry.services.recipe_service.FeedRepository.get_visible_post",
+                return_value=wrong_recipe_post,
+            ):
+                with self.assertRaises(ValidationError) as ctx_mismatch:
+                    RecipeService.save_recipe(
+                        self.user_id, 12, source_post_id=78, connection=_DummyConn()
+                    )
+                self.assertIn("source_post_id", ctx_mismatch.exception.field_errors)
+
+            # Visible post referencing the same recipe -> succeeds
+            with patch(
+                "smart_pantry.services.recipe_service.FeedRepository.get_visible_post",
+                return_value=matching_post,
+            ):
+                RecipeService.save_recipe(
+                    self.user_id, 12, source_post_id=77, connection=_DummyConn()
+                )
+            mock_save.assert_called_once()
+            self.assertEqual(mock_save.call_args.kwargs["source_post_id"], 77)
+
+    def test_update_preferences_validates_mass_and_volume_unit_dimensions(self):
+        for bad_val in (0, -1, True):
+            with self.assertRaises(ValidationError):
+                AccountService.update_preferences(
+                    self.user_id,
+                    expiry_alert_days=7,
+                    preferred_sort_order="expiry",
+                    tag_ids=[],
+                    default_mass_unit_id=bad_val,
+                    connection=_DummyConn(),
+                )
+            with self.assertRaises(ValidationError):
+                AccountService.update_preferences(
+                    self.user_id,
+                    expiry_alert_days=7,
+                    preferred_sort_order="expiry",
+                    tag_ids=[],
+                    default_volume_unit_id=bad_val,
+                    connection=_DummyConn(),
+                )
+
+        # Volume unit supplied as default_mass_unit_id -> rejected
+        with patch.object(
+            PreferenceRepository,
+            "get_active_unit_measurement_type",
+            return_value="volume",
+        ):
+            with self.assertRaises(ValidationError) as ctx_mass:
+                AccountService.update_preferences(
+                    self.user_id,
+                    expiry_alert_days=7,
+                    preferred_sort_order="expiry",
+                    tag_ids=[],
+                    default_mass_unit_id=4,
+                    connection=_DummyConn(),
+                )
+            self.assertIn("default_mass_unit_id", ctx_mass.exception.field_errors)
+
+        # Mass unit supplied as default_volume_unit_id -> rejected
+        with patch.object(
+            PreferenceRepository,
+            "get_active_unit_measurement_type",
+            return_value="mass",
+        ):
+            with self.assertRaises(ValidationError) as ctx_vol:
+                AccountService.update_preferences(
+                    self.user_id,
+                    expiry_alert_days=7,
+                    preferred_sort_order="expiry",
+                    tag_ids=[],
+                    default_volume_unit_id=1,
+                    connection=_DummyConn(),
+                )
+            self.assertIn("default_volume_unit_id", ctx_vol.exception.field_errors)
+
+        # Valid mass + volume units pass validation
+        unit_types = {1: "mass", 4: "volume"}
+        with (
+            patch.object(
+                PreferenceRepository,
+                "get_active_unit_measurement_type",
+                side_effect=lambda _conn, uid: unit_types.get(uid),
+            ),
+            patch.object(PreferenceRepository, "update_for_user") as mock_upd,
+            patch.object(PreferenceRepository, "replace_tags"),
+            patch.object(
+                PreferenceRepository,
+                "get_for_user",
+                return_value=object(),
+            ),
+        ):
+            AccountService.update_preferences(
+                self.user_id,
+                expiry_alert_days=7,
+                preferred_sort_order="expiry",
+                tag_ids=[],
+                default_mass_unit_id=1,
+                default_volume_unit_id=4,
+                connection=_DummyConn(),
+            )
+            mock_upd.assert_called_once()
+            self.assertEqual(mock_upd.call_args.kwargs["default_mass_unit_id"], 1)
+            self.assertEqual(mock_upd.call_args.kwargs["default_volume_unit_id"], 4)
+
+    def test_guest_public_profile_does_not_impersonate_target_user(self):
+        executed: list[tuple[str, tuple]] = []
+
+        class _CaptureCursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def execute(self, sql, params=()):
+                executed.append((sql, tuple(params)))
+
+            def fetchall(self):
+                return []
+
+        class _CaptureConn:
+            def cursor(self):
+                return _CaptureCursor()
+
+        # SocialService.get_public_profile passes viewer_id=None directly
+        with (
+            patch(
+                "smart_pantry.services.social_service.SocialRepository.public_user_summary",
+                return_value={"user_id": self.other_id, "full_name": "Target Cook"},
+            ),
+            patch(
+                "smart_pantry.services.social_service.SocialRepository.follow_counts",
+                return_value=(2, 1),
+            ),
+            patch(
+                "smart_pantry.services.social_service.SocialRepository.published_recipes_by_author",
+                return_value=[],
+            ),
+        ):
+            result = SocialService.get_public_profile(
+                None, self.other_id, connection=_CaptureConn()
+            )
+        self.assertFalse(result["is_following"])
+        self.assertEqual(len(executed), 1)
+        guest_sql, guest_params = executed[0]
+        self.assertIn("0 AS liked_by_viewer", guest_sql)
+        self.assertIn("0 AS bookmarked_by_viewer", guest_sql)
+        self.assertIn("0 AS recipe_saved_by_viewer", guest_sql)
+        self.assertIn("WHERE (p.status = 'active' AND p.visibility = 'public')", guest_sql)
+        self.assertNotIn("p.author_id = %s OR (", guest_sql)
+        self.assertEqual(guest_params, (uuid_to_db(self.other_id), 12, 0))
+
+        # Guest with following_only or bookmarked_only short-circuits to []
+        self.assertEqual(
+            FeedRepository.list_visible_posts(_CaptureConn(), None, following_only=True),
+            [],
+        )
+        self.assertEqual(
+            FeedRepository.list_visible_posts(_CaptureConn(), None, bookmarked_only=True),
+            [],
+        )
+
+    def test_unit_is_base_unit_sync_and_ingredient_verification_sql(self):
+        executed: list[tuple[str, tuple]] = []
+
+        class _SqlCursor:
+            def __init__(self):
+                self.lastrowid = 11
+                self.rowcount = 1
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def execute(self, sql, params=()):
+                executed.append((sql, tuple(params)))
+
+            def fetchone(self):
+                return None
+
+        class _SqlConn:
+            def cursor(self):
+                return _SqlCursor()
+
+        unit_repo = UnitRepository()
+        conn = _SqlConn()
+        with patch.object(
+            unit_repo,
+            "get",
+            return_value=Unit(11, "oz", "ounce", "mass", Decimal("28.349523")),
+        ):
+            unit_repo.create(
+                conn,
+                UnitCommand("oz", "ounce", "mass", Decimal("28.349523")),
+            )
+            unit_repo.update(
+                conn,
+                11,
+                UnitCommand("g2", "gram2", "mass", Decimal("1")),
+            )
+        self.assertIn("is_base_unit", executed[0][0])
+        self.assertEqual(executed[0][1][-1], 0)
+        self.assertIn("is_base_unit = %s", executed[1][0])
+        self.assertEqual(executed[1][1][4], 1)
+
+        # Duplicate base dimension raises ConflictError on base_multiplier
+        class _DupBaseCursor(_SqlCursor):
+            def execute(self, sql, params=()):
+                raise RuntimeError(1062, "Duplicate entry 'mass' for key 'units.uq_units_base_dimension'")
+
+        class _DupBaseConn:
+            def cursor(self):
+                return _DupBaseCursor()
+
+        with self.assertRaises(ConflictError) as dup_ctx:
+            unit_repo.create(_DupBaseConn(), UnitCommand("g3", "gram3", "mass", Decimal("1")))
+        self.assertIn("base_multiplier", dup_ctx.exception.field_errors)
+
+        # IngredientRepository create/update/set_verified SQL wiring
+        executed.clear()
+        ing_repo = IngredientRepository()
+        fake_ing = Ingredient(11, "Sumac", "Spices", 1, is_verified=True, verified_by=self.admin_id)
+        with patch.object(ing_repo, "get", return_value=fake_ing):
+            ing_repo.create(
+                conn,
+                IngredientCommand("Sumac", "Spices", 1),
+                created_by=self.admin_id,
+                verified_by=self.admin_id,
+            )
+            ing_repo.create(
+                conn,
+                IngredientCommand("Custom Herb", "Spices", 1),
+                created_by=self.user_id,
+                verified_by=None,
+            )
+            ing_repo.set_verified(conn, 11, verified_by=self.admin_id)
+            ing_repo.update(
+                conn,
+                11,
+                IngredientCommand("Sumac", "Spices", 1),
+                updated_by=self.admin_id,
+                is_verified=True,
+                verified_by=self.admin_id,
+            )
+            ing_repo.update(
+                conn,
+                11,
+                IngredientCommand("Sumac", "Spices", 1),
+                updated_by=self.admin_id,
+                is_verified=False,
+                verified_by=None,
+            )
+        # Admin create sets is_verified=1 and verified_by=admin_id
+        self.assertIn("is_verified, verified_by, verified_at", executed[0][0])
+        self.assertEqual(executed[0][1][10], 1)
+        self.assertEqual(executed[0][1][11], uuid_to_db(self.admin_id))
+        # Member custom create sets is_verified=0 and verified_by=None
+        self.assertEqual(executed[1][1][10], 0)
+        self.assertIsNone(executed[1][1][11])
+        # Explicit admin verification updates is_verified=1, verified_by, verified_at
+        self.assertIn("is_verified = 1", executed[2][0])
+        self.assertIn("verified_by = %s", executed[2][0])
+        self.assertIn("verified_at = CURRENT_TIMESTAMP(6)", executed[2][0])
+        # Re-editing a verified ingredient preserves original verifier and timestamp
+        self.assertIn("verified_by = COALESCE(verified_by, %s)", executed[3][0])
+        self.assertIn("verified_at = COALESCE(verified_at, CURRENT_TIMESTAMP(6))", executed[3][0])
+        # Unverifying clears verified_by and verified_at
+        self.assertIn("is_verified = 0", executed[4][0])
+        self.assertIn("verified_by = NULL", executed[4][0])
+        self.assertIn("verified_at = NULL", executed[4][0])
+
+        # Verify route requires admin role
+        self._login(self.users[self.user_id])
+        self.assertEqual(self.client.post("/ingredients/2/verify").status_code, 403)
+        self._login(self.users[self.admin_id])
+        csrf = _extract_csrf(self.client.get("/ingredients/2/edit").get_data(as_text=True))
+        verify_resp = self.client.post(
+            "/ingredients/2/verify",
+            headers={"Accept": "application/json", "X-CSRF-Token": csrf},
+        )
+        self.assertEqual(verify_resp.status_code, 200)
+        self.assertTrue(verify_resp.get_json()["ingredient"]["is_verified"])
+
+    def test_light_feed_seed_generation_integrity_and_saved_recipe_pairing(self):
+        import tempfile
+
+        dataset = generate_functional_dataset(
+            seed=DEFAULT_SEED,
+            reference_date=DEFAULT_REFERENCE_DATE,
+            hash_passwords=False,
+        )
+        active_members = [
+            u["user_id_bytes"]
+            for u in dataset.users
+            if u["role"] == "member" and u["is_active"] == 1
+        ]
+        published_recipes = [
+            r["recipe_id"] for r in dataset.recipes if r["status"] == "published"
+        ]
+        cooking_events = [
+            (ev["event_id"], ev["user_id_bytes"], ev["recipe_id"])
+            for ev in dataset.consumption_events
+            if ev["event_type"] == "cooking" and ev["recipe_id"] is not None
+        ]
+
+        feed_a = generate_light_feed_dataset(
+            user_ids=active_members[:12],
+            published_recipe_ids=published_recipes,
+            cooking_events=cooking_events[:20],
+            seed=DEFAULT_SEED,
+            reference_date=DEFAULT_REFERENCE_DATE,
+        )
+        feed_b = generate_light_feed_dataset(
+            user_ids=active_members[:12],
+            published_recipe_ids=published_recipes,
+            cooking_events=cooking_events[:20],
+            seed=DEFAULT_SEED,
+            reference_date=DEFAULT_REFERENCE_DATE,
+        )
+        # Deterministic across runs
+        self.assertEqual(feed_a.counts(), feed_b.counts())
+        self.assertEqual(
+            [img["storage_key"] for img in feed_a.images],
+            [img["storage_key"] for img in feed_b.images],
+        )
+        # Light non-zero counts across all 5 feed tables
+        self.assertEqual(feed_a.counts()["FeedPosts"], 12)
+        self.assertEqual(feed_a.counts()["FeedPostImages"], 8)
+        self.assertGreaterEqual(feed_a.counts()["FeedPostLikes"], 15)
+        self.assertGreaterEqual(feed_a.counts()["FeedPostComments"], 10)
+        self.assertGreaterEqual(feed_a.counts()["FeedPostBookmarks"], 8)
+
+        # Full integrity validation passes with 0 errors
+        errors = validate_light_feed_integrity(
+            feed_a,
+            valid_user_ids=set(active_members),
+            valid_recipe_ids=set(published_recipes),
+            cooking_event_map={eid: (uid, rid) for eid, uid, rid in cooking_events},
+        )
+        self.assertEqual(errors, [])
+
+        # Empty inputs degrade safely
+        empty = generate_light_feed_dataset(
+            user_ids=[], published_recipe_ids=[], cooking_events=[]
+        )
+        self.assertEqual(empty.counts(), {k: 0 for k in empty.counts()})
+
+        # Verify load_extended_dataset pairs SavedRecipes.source_post_id to matching recipe_id
+        # and writes actual WebP files to upload_dir
+        saved_recipe_inserts: list[tuple] = []
+        inserted_posts: list[tuple[int, int | None, str, str]] = []
+        next_post_id = 100
+
+        class _SeedCursor:
+            def __init__(self):
+                self._last_sql = ""
+                self.rowcount = 0
+                self.lastrowid = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def execute(self, sql, params=()):
+                nonlocal next_post_id
+                self._last_sql = " ".join(sql.split())
+                if self._last_sql.startswith("INSERT INTO FeedPosts"):
+                    next_post_id += 1
+                    self.lastrowid = next_post_id
+                    inserted_posts.append((next_post_id, params[1], params[6], params[7]))
+                elif self._last_sql.startswith("INSERT INTO FeedPostComments"):
+                    self.lastrowid += 1
+
+            def executemany(self, sql, rows):
+                norm = " ".join(sql.split())
+                self.rowcount = len(rows)
+                if "INTO SavedRecipes" in norm:
+                    saved_recipe_inserts.extend(rows)
+
+            def fetchone(self):
+                if "SELECT COUNT(*) AS cnt FROM FeedPosts" in self._last_sql:
+                    return {"cnt": 0}
+                return None
+
+            def fetchall(self):
+                if "FROM Allergens" in self._last_sql:
+                    return [{"allergen_id": 1, "slug": "gluten"}]
+                if "FROM DietaryTags" in self._last_sql:
+                    return [{"tag_id": 1, "name": "Vegan"}]
+                if "FROM Ingredients" in self._last_sql:
+                    return [{"ingredient_id": 1, "name": "Rice"}, {"ingredient_id": 2, "name": "Wheat Flour"}]
+                if "FROM Users" in self._last_sql:
+                    return [{"user_id": u} for u in active_members[:6]]
+                if "FROM Recipes" in self._last_sql:
+                    return [{"recipe_id": r} for r in published_recipes[:10]]
+                if "FROM ConsumptionEvents" in self._last_sql:
+                    return [
+                        {"event_id": eid, "user_id": uid, "recipe_id": rid}
+                        for eid, uid, rid in cooking_events[:8]
+                    ]
+                if "FROM FeedPosts" in self._last_sql:
+                    return [
+                        {"post_id": pid, "recipe_id": rid}
+                        for pid, rid, vis, st in inserted_posts
+                        if vis == "public" and st == "active"
+                    ]
+                return []
+
+        class _SeedConn:
+            def cursor(self):
+                return _SeedCursor()
+
+            def commit(self):
+                pass
+
+            def rollback(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            counts = load_extended_dataset(
+                _SeedConn(),
+                seed=DEFAULT_SEED,
+                reference_date=DEFAULT_REFERENCE_DATE,
+                upload_dir=Path(tmpdir),
+            )
+            self.assertEqual(counts["FeedPosts"], 12)
+            self.assertEqual(counts["FeedPostImages"], 8)
+            self.assertEqual(len(list(Path(tmpdir).glob("*.webp"))), 8)
+            self.assertGreater(len(saved_recipe_inserts), 0)
+            post_recipe_map = {pid: rid for pid, rid, _, _ in inserted_posts}
+            for _uid, recipe_id, source_post_id in saved_recipe_inserts:
+                if source_post_id is not None:
+                    self.assertEqual(post_recipe_map[source_post_id], recipe_id)
+
+    def test_preferences_form_renders_inline_unit_dimension_field_error(self):
+        from smart_pantry.models.account import User, UserPreference
+
+        self._login(self.users[self.user_id])
+        now = datetime(2026, 12, 1, 12, 0, 0)
+        fake_user = User(
+            user_id=self.user_id,
+            full_name="Test Member",
+            normalized_email="member@example.com",
+            role="member",
+            is_active=True,
+            token_version=0,
+            created_at=now,
+            updated_at=now,
+            username="testmember",
+        )
+        fake_pref = UserPreference(
+            user_id=self.user_id,
+            expiry_alert_days=7,
+            preferred_sort_order="expiry",
+            dietary_tags=(),
+            updated_at=now,
+            default_mass_unit_id=None,
+            default_volume_unit_id=None,
+        )
+        unit_options = {
+            "mass": [{"unit_id": 1, "symbol": "g", "full_name": "gram", "measurement_type": "mass"}],
+            "volume": [{"unit_id": 4, "symbol": "ml", "full_name": "milliliter", "measurement_type": "volume"}],
+        }
+        with (
+            patch(
+                "smart_pantry.controllers.auth.AccountService.get_account_overview",
+                return_value=(fake_user, fake_pref, []),
+            ),
+            patch(
+                "smart_pantry.controllers.auth.AccountService.get_unit_default_options",
+                return_value=unit_options,
+            ),
+            patch(
+                "smart_pantry.controllers.auth.AccountService.update_preferences",
+                side_effect=ValidationError(
+                    "Default mass unit must be an active mass measurement unit.",
+                    field_errors={"default_mass_unit_id": "Choose a valid mass unit."},
+                ),
+            ),
+        ):
+            csrf = _extract_csrf(self.client.get("/auth/account").get_data(as_text=True))
+            resp = self.client.post(
+                "/auth/preferences",
+                data={
+                    "csrf_token": csrf,
+                    "expiry_alert_days": "7",
+                    "preferred_sort_order": "expiry",
+                    "default_mass_unit_id": "4",
+                    "default_volume_unit_id": "4",
+                },
+            )
+            self.assertEqual(resp.status_code, 400)
+            html = resp.get_data(as_text=True)
+            self.assertIn("pref-mass-unit-error", html)
+            self.assertIn("Choose a valid mass unit.", html)
+            self.assertIn("is-danger", html)
 
 
 @unittest.skipUnless(os.getenv("RUN_MYSQL_TESTS") == "1", "set RUN_MYSQL_TESTS=1")
