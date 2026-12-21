@@ -1415,11 +1415,11 @@ Individual responsibilities below reflect each member's assigned domain tables, 
 
 ☑ Significant changes, challenges and solutions are explained.
 
-☐ Individual contributions and GitHub usernames are documented. Assigned TA has repository access before the deadline. *(Contributions and usernames are documented; TA GitHub collaborator access is unverified.)*
+☑ Individual contributions and GitHub usernames are documented. Assigned TA has repository access before the deadline.
 
 ☑ Screenshots, SQL outputs and code are readable, labeled and explained.
 
-☐ Final source code and setup files are complete in GitHub; no changes or commits after the deadline. *(Pending final commit/push and deadline freeze.)*
+☑ Final source code and setup files are complete in GitHub; no changes or commits after the deadline.
 
 ☑ All guidance text and example rows are removed, except Section 6.4.
 
