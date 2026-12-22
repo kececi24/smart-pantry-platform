@@ -683,7 +683,8 @@ class RecipeRepository:
             scaled AS (
                 SELECT e.recipe_id, ri.ingredient_id,
                        ri.unit_id AS required_unit_id,
-                       ri.required_quantity * %s / e.base_servings AS required_base,
+                       ri.required_quantity * u.base_multiplier * %s
+                           / e.base_servings AS required_base,
                        u.measurement_type
                 FROM eligible e
                 JOIN RecipeIngredients ri ON ri.recipe_id = e.recipe_id
@@ -829,7 +830,8 @@ class RecipeRepository:
         sql = f"""
             WITH scaled AS (
                 SELECT ri.ingredient_id,
-                       ri.required_quantity * %s / r.base_servings AS required_base,
+                       ri.required_quantity * u.base_multiplier * %s
+                           / r.base_servings AS required_base,
                        u.measurement_type
                 FROM Recipes r
                 JOIN RecipeIngredients ri ON ri.recipe_id = r.recipe_id
