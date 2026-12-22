@@ -37,6 +37,7 @@ The application uses Python and Flask with server-rendered Jinja templates, MySQ
 - [Milestone 3 implementation report](docs/Milestone3.md)
 - [Extended ER diagram & design notes](docs/er_diagram.md)
 - [MVC architectural design](docs/MVC_Architectural_Design.md)
+- [Recipe matching performance (NFR-05)](docs/Recipe_Matching_Performance.md)
 - [Database implementation contract](docs/Database_Implementation.md)
 - [Project charter](docs/Charter.md)
 - [Project plan](docs/Project_Plan.md)

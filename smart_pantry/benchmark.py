@@ -20,8 +20,9 @@ import time
 from typing import Callable
 import uuid
 
-from smart_pantry.core.identifiers import uuid_from_db, uuid_to_db
+from smart_pantry.core.identifiers import uuid_from_db
 from smart_pantry.repositories.pantry_repository import PantryRepository
+from smart_pantry.repositories.recipe_repository import RecipeRepository
 from smart_pantry.seed_generator import DEFAULT_REFERENCE_DATE
 
 
@@ -203,104 +204,26 @@ def measure_callable(
     )
 
 
-def build_recipe_match_benchmark_query(
+def _recipe_match_arguments(
     user_id: uuid.UUID,
     *,
-    reference_date: date = DEFAULT_REFERENCE_DATE,
-    expiry_alert_days: int = 7,
+    reference_date: date,
+    expiry_alert_days: int,
     page: int = 1,
     per_page: int = 20,
-) -> tuple[str, tuple[object, ...]]:
-    """Build parameterized Milestone 2 Q-03 CTE query for NFR-05 paginated matching benchmark."""
-    alert_cutoff = reference_date.fromordinal(reference_date.toordinal() + max(0, expiry_alert_days))
-    offset = (max(1, page) - 1) * max(1, min(100, per_page))
-    sql = """
-        WITH usable_stock AS (
-            SELECT
-                p.ingredient_id,
-                du.measurement_type,
-                SUM(p.remaining_quantity * u.base_multiplier) AS usable_base_qty,
-                SUM(CASE
-                    WHEN p.expiration_date IS NOT NULL
-                     AND p.expiration_date >= %s
-                     AND p.expiration_date <= %s
-                    THEN p.remaining_quantity * u.base_multiplier
-                    ELSE 0 END) AS expiring_base_qty
-            FROM PantryItems p
-            INNER JOIN Ingredients i ON i.ingredient_id = p.ingredient_id
-            INNER JOIN Units u ON u.unit_id = p.unit_id
-            INNER JOIN Units du ON du.unit_id = i.default_unit_id
-            WHERE p.user_id = %s
-              AND p.remaining_quantity > 0
-              AND (p.expiration_date IS NULL OR p.expiration_date >= %s)
-              AND u.measurement_type = du.measurement_type
-            GROUP BY p.ingredient_id, du.measurement_type
-        ),
-        visible_recipes AS (
-            SELECT r.recipe_id, r.title, r.base_servings, r.prep_time_in_minutes
-            FROM Recipes r
-            WHERE (r.status = 'published' OR r.author_id = %s)
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM UserDietaryTags udt
-                  WHERE udt.user_id = %s
-                    AND NOT EXISTS (
-                        SELECT 1
-                        FROM RecipeDietaryTags rdt
-                        WHERE rdt.recipe_id = r.recipe_id
-                          AND rdt.tag_id = udt.tag_id
-                    )
-              )
-        ),
-        recipe_line_eval AS (
-            SELECT
-                vr.recipe_id,
-                vr.title,
-                vr.prep_time_in_minutes,
-                COUNT(ri.ingredient_id) AS total_lines,
-                SUM(CASE
-                    WHEN COALESCE(us.usable_base_qty, 0) >= (ri.required_quantity * ru.base_multiplier)
-                    THEN 1 ELSE 0 END) AS matched_lines,
-                SUM(CASE
-                    WHEN COALESCE(us.expiring_base_qty, 0) > 0
-                    THEN 1 ELSE 0 END) AS expiring_lines_used
-            FROM visible_recipes vr
-            INNER JOIN RecipeIngredients ri ON ri.recipe_id = vr.recipe_id
-            INNER JOIN Units ru ON ru.unit_id = ri.unit_id
-            LEFT JOIN usable_stock us
-              ON us.ingredient_id = ri.ingredient_id
-             AND us.measurement_type = ru.measurement_type
-            GROUP BY vr.recipe_id, vr.title, vr.prep_time_in_minutes
-        )
-        SELECT
-            recipe_id,
-            title,
-            prep_time_in_minutes,
-            total_lines,
-            matched_lines,
-            (total_lines - matched_lines) AS missing_lines,
-            expiring_lines_used,
-            CASE WHEN total_lines > 0 AND matched_lines = total_lines THEN 1 ELSE 0 END AS is_full_match
-        FROM recipe_line_eval
-        ORDER BY
-            is_full_match DESC,
-            expiring_lines_used DESC,
-            missing_lines ASC,
-            title ASC
-        LIMIT %s OFFSET %s
+) -> dict[str, object]:
+    """Arguments for the application's own Q-03 (``RecipeRepository.match_pantry``).
+
+    No dietary tags are applied, so every visible recipe is ranked (worst case).
     """
-    uid_bytes = uuid_to_db(user_id)
-    params = (
-        reference_date,
-        alert_cutoff,
-        uid_bytes,
-        reference_date,
-        uid_bytes,
-        uid_bytes,
-        max(1, min(100, per_page)),
-        offset,
-    )
-    return sql, params
+    return {
+        "user_id": user_id,
+        "servings": 2,
+        "expiry_alert_days": expiry_alert_days,
+        "reference_date": reference_date,
+        "limit": per_page,
+        "offset": (page - 1) * per_page,
+    }
 
 
 def analyze_explain_rows(query_name: str, raw_rows: list[dict]) -> ExplainReport:
@@ -434,10 +357,10 @@ def explain_pantry_and_matching_queries(
         run_explain(connection, "Q-01 Usable Inventory Aggregation", agg_sql, agg_params)
     )
 
-    match_sql, match_params = build_recipe_match_benchmark_query(
-        target_user,
-        reference_date=reference_date,
-        expiry_alert_days=alert_days,
+    _, _, match_sql, match_params = RecipeRepository.build_match_queries(
+        **_recipe_match_arguments(
+            target_user, reference_date=reference_date, expiry_alert_days=alert_days
+        )
     )
     reports.append(
         run_explain(connection, "Q-03 Paginated Recipe Matching", match_sql, match_params)
@@ -533,17 +456,16 @@ def benchmark_recipe_matching_sql(
     repo = PantryRepository()
     alert_days = repo.get_user_expiry_alert_days(connection, target_user)
 
-    def _run_match(idx: int) -> list[dict]:
-        sql, params = build_recipe_match_benchmark_query(
-            target_user,
-            reference_date=reference_date,
-            expiry_alert_days=alert_days,
-            page=(idx % 5) + 1,
-            per_page=20,
+    def _run_match(idx: int):
+        return RecipeRepository.match_pantry(
+            connection,
+            **_recipe_match_arguments(
+                target_user,
+                reference_date=reference_date,
+                expiry_alert_days=alert_days,
+                page=(idx % 5) + 1,
+            ),
         )
-        with connection.cursor() as cursor:
-            cursor.execute(sql, params)
-            return list(cursor.fetchall())
 
     match_summary = measure_callable(
         "Q-03 paginated recipe matching",
@@ -552,8 +474,10 @@ def benchmark_recipe_matching_sql(
         requests=requests,
         target_p95_ms=target_p95_ms,
     )
-    match_sql, match_params = build_recipe_match_benchmark_query(
-        target_user, reference_date=reference_date, expiry_alert_days=alert_days
+    _, _, match_sql, match_params = RecipeRepository.build_match_queries(
+        **_recipe_match_arguments(
+            target_user, reference_date=reference_date, expiry_alert_days=alert_days
+        )
     )
     explain_report = run_explain(
         connection, "Q-03 Paginated Recipe Matching", match_sql, match_params

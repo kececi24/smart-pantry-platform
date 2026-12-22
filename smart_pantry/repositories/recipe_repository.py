@@ -43,23 +43,35 @@ _SORT_SQL = {
     "recent": "r.created_at DESC, r.recipe_id DESC",
 }
 
-# Pantry stock within the member's expiry-alert window counts as soon expiring.
-_FIFO_STOCK_SQL = """
-    SELECT pi.ingredient_id, u.measurement_type,
-           pi.remaining_quantity * u.base_multiplier AS lot_base,
-           -- Running total minus this lot; see consumption_repository.fifo_allocations
-           -- for the MySQL 8.0 single-row window frame bug this avoids.
-           SUM(pi.remaining_quantity * u.base_multiplier) OVER (
-               PARTITION BY pi.ingredient_id, u.measurement_type
-               ORDER BY pi.created_at, pi.pantry_item_id
-               ROWS UNBOUNDED PRECEDING
-           ) - pi.remaining_quantity * u.base_multiplier AS prior_base,
-           (pi.expiration_date IS NOT NULL AND pi.expiration_date <= %s) AS expires_soon
-    FROM PantryItems pi
-    JOIN Units u ON u.unit_id = pi.unit_id
-    WHERE pi.user_id = %s
-      AND pi.remaining_quantity > 0
-      AND (pi.expiration_date IS NULL OR pi.expiration_date >= CURDATE())
+# One row per ingredient: usable stock, and how much of it FIFO consumes before
+# reaching the first lot inside the member's expiry-alert window. A requirement
+# uses soon-expiring stock exactly when it is larger than that amount, so recipe
+# lines never need to be joined to individual lots.
+_MATCH_STOCK_SQL = """
+    SELECT lots.ingredient_id, lots.measurement_type,
+           SUM(lots.lot_base) AS available_base,
+           MIN(CASE WHEN lots.expires_soon THEN lots.prior_base END)
+               AS base_before_expiring
+    FROM (
+        SELECT pi.ingredient_id, u.measurement_type,
+               pi.remaining_quantity * u.base_multiplier AS lot_base,
+               -- Running total minus this lot; see consumption_repository.fifo_allocations
+               -- for the MySQL 8.0 single-row window frame bug this avoids.
+               SUM(pi.remaining_quantity * u.base_multiplier) OVER (
+                   PARTITION BY pi.ingredient_id, u.measurement_type
+                   ORDER BY pi.created_at, pi.pantry_item_id
+                   ROWS UNBOUNDED PRECEDING
+               ) - pi.remaining_quantity * u.base_multiplier AS prior_base,
+               (pi.expiration_date IS NOT NULL AND pi.expiration_date <= %s)
+                   AS expires_soon
+        FROM PantryItems pi
+        JOIN Units u ON u.unit_id = pi.unit_id
+        WHERE pi.user_id = %s
+          AND pi.remaining_quantity > 0
+          AND (pi.expiration_date IS NULL
+               OR pi.expiration_date >= COALESCE(%s, CURDATE()))
+    ) lots
+    GROUP BY lots.ingredient_id, lots.measurement_type
 """
 
 _USABLE_STOCK_SQL = """
@@ -637,8 +649,7 @@ class RecipeRepository:
     # ---------- Q-03: pantry matching and expiry ranking ----------
 
     @staticmethod
-    def match_pantry(
-        connection,
+    def build_match_queries(
         *,
         user_id: uuid.UUID,
         servings: int,
@@ -648,16 +659,16 @@ class RecipeRepository:
         required_tag_ids: Sequence[int] = (),
         exclude_allergen_ids: Sequence[int] = (),
         only_recipe_id: int | None = None,
+        reference_date: date | None = None,
         limit: int,
         offset: int,
-    ) -> tuple[list[RecipeMatch], int]:
-        """Return one page of ranked recipes and the number of matchable recipes.
+    ) -> tuple[str, tuple[object, ...], str, tuple[object, ...]]:
+        """Return the count and page SQL for Q-03 with their parameters.
 
-        ``limit`` and ``offset`` count recipes, not ingredient lines. Recipes
-        without ingredient lines have nothing to match and are left out.
+        ``reference_date`` defaults to today; benchmarks pass their fixture's date.
         """
         raw_user = uuid_to_db(user_id)
-        cutoff = date.today() + timedelta(days=expiry_alert_days)
+        cutoff = (reference_date or date.today()) + timedelta(days=expiry_alert_days)
         conditions, filter_params = _visible_recipe_filters(
             raw_user,
             title=title,
@@ -690,8 +701,7 @@ class RecipeRepository:
                 JOIN RecipeIngredients ri ON ri.recipe_id = e.recipe_id
                 JOIN Units u ON u.unit_id = ri.unit_id
             )""",
-            f"stock AS ({_USABLE_STOCK_SQL})",
-            f"fifo AS ({_FIFO_STOCK_SQL})",
+            f"stock AS ({_MATCH_STOCK_SQL})",
             """
             line_state AS (
                 SELECT s.recipe_id, s.ingredient_id, s.required_unit_id,
@@ -699,20 +709,11 @@ class RecipeRepository:
                        COALESCE(st.available_base, 0) AS available_base,
                        GREATEST(s.required_base - COALESCE(st.available_base, 0), 0)
                            AS shortage_base,
-                       COALESCE(SUM(
-                           CASE WHEN f.expires_soon THEN
-                               GREATEST(
-                                   LEAST(s.required_base - COALESCE(f.prior_base, 0),
-                                         f.lot_base), 0)
-                           ELSE 0 END
-                       ), 0) AS expiring_used_base
+                       COALESCE(s.required_base > st.base_before_expiring, 0)
+                           AS uses_expiring
                 FROM scaled s
                 LEFT JOIN stock st ON st.ingredient_id = s.ingredient_id
                     AND st.measurement_type = s.measurement_type
-                LEFT JOIN fifo f ON f.ingredient_id = s.ingredient_id
-                    AND f.measurement_type = s.measurement_type
-                GROUP BY s.recipe_id, s.ingredient_id, s.required_unit_id,
-                         s.required_base
             )""",
             """
             recipe_state AS (
@@ -720,8 +721,7 @@ class RecipeRepository:
                        SUM(shortage_base) AS total_shortage_base,
                        SUM(CASE WHEN shortage_base > 0 THEN 1 ELSE 0 END)
                            AS shortage_line_count,
-                       SUM(CASE WHEN expiring_used_base > 0 THEN 1 ELSE 0 END)
-                           AS expiring_line_count
+                       SUM(uses_expiring) AS expiring_line_count
                 FROM line_state GROUP BY recipe_id
             )""",
             # Paginate whole recipes before joining their lines back in.
@@ -740,7 +740,8 @@ class RecipeRepository:
             )""",
         ]
         params = [
-            *filter_params, servings, raw_user, cutoff, raw_user, offset, offset + limit
+            *filter_params, servings, cutoff, raw_user, reference_date,
+            offset, offset + limit,
         ]
 
         sql = f"""
@@ -753,7 +754,7 @@ class RecipeRepository:
                    du.unit_id AS default_unit_id, du.symbol AS default_symbol,
                    du.base_multiplier AS default_multiplier,
                    ls.required_base, ls.available_base, ls.shortage_base,
-                   ls.expiring_used_base
+                   ls.uses_expiring
             FROM ranked rk
             JOIN eligible e ON e.recipe_id = rk.recipe_id
             JOIN line_state ls ON ls.recipe_id = rk.recipe_id
@@ -762,18 +763,29 @@ class RecipeRepository:
             WHERE rk.match_rank > %s AND rk.match_rank <= %s
             ORDER BY rk.match_rank ASC, ls.ingredient_id ASC
         """
+        count_sql = f"""
+            SELECT COUNT(*) AS total FROM Recipes r
+            WHERE {where_sql}
+              AND EXISTS (
+                  SELECT 1 FROM RecipeIngredients ri
+                  WHERE ri.recipe_id = r.recipe_id
+              )
+        """
+        return count_sql, tuple(filter_params), sql, tuple(params)
+
+    @staticmethod
+    def match_pantry(connection, **query) -> tuple[list[RecipeMatch], int]:
+        """Return one page of ranked recipes and the number of matchable recipes.
+
+        Takes the arguments of ``build_match_queries``. ``limit`` and ``offset``
+        count recipes, not ingredient lines. Recipes without ingredient lines have
+        nothing to match and are left out.
+        """
+        count_sql, count_params, sql, params = RecipeRepository.build_match_queries(**query)
         with connection.cursor() as cursor:
-            cursor.execute(
-                f"""SELECT COUNT(*) AS total FROM Recipes r
-                    WHERE {where_sql}
-                      AND EXISTS (
-                          SELECT 1 FROM RecipeIngredients ri
-                          WHERE ri.recipe_id = r.recipe_id
-                      )""",
-                tuple(filter_params),
-            )
+            cursor.execute(count_sql, count_params)
             total = int(cursor.fetchone()["total"])
-            cursor.execute(sql, tuple(params))
+            cursor.execute(sql, params)
             rows = cursor.fetchall()
 
         matches: "OrderedDict[int, RecipeMatch]" = OrderedDict()
@@ -804,7 +816,7 @@ class RecipeRepository:
                 unit_symbol=str(row["default_symbol"]),
                 available_quantity=_in_default_unit(row["available_base"], multiplier),
                 shortage_quantity=_in_default_unit(row["shortage_base"], multiplier),
-                uses_expiring_stock=Decimal(str(row["expiring_used_base"])) > 0,
+                uses_expiring_stock=bool(row["uses_expiring"]),
             )
             current = matches[recipe_id]
             matches[recipe_id] = RecipeMatch(

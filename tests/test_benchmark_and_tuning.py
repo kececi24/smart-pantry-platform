@@ -11,13 +11,13 @@ from smart_pantry.benchmark import (
     analyze_explain_rows,
     benchmark_pantry_queries,
     benchmark_recipe_matching_sql,
-    build_recipe_match_benchmark_query,
     measure_callable,
     percentile,
     summarize_latencies,
 )
 from smart_pantry.core.identifiers import new_uuid7
 from smart_pantry.repositories.pantry_repository import PantryRepository
+from smart_pantry.repositories.recipe_repository import RecipeRepository
 
 
 class _ScriptedBenchmarkCursor:
@@ -157,12 +157,14 @@ class BenchmarkMetricsAndPlanTests(unittest.TestCase):
         self.assertIn("p.user_id = %s", data_sql)
         self.assertIn(uid.bytes, data_params)
 
-        match_sql, match_params = build_recipe_match_benchmark_query(
-            uid, reference_date=date(2026, 12, 1), expiry_alert_days=7, page=1, per_page=20
+        _count_sql, _count_params, match_sql, match_params = (
+            RecipeRepository.build_match_queries(
+                user_id=uid, servings=2, expiry_alert_days=7,
+                reference_date=date(2026, 12, 1), limit=20, offset=20,
+            )
         )
-        self.assertIn("WITH usable_stock AS", match_sql)
-        self.assertIn("u.measurement_type = du.measurement_type", match_sql)
-        self.assertIn("NOT EXISTS", match_sql)
+        self.assertEqual(match_sql.count("%s"), len(match_params))
+        self.assertEqual(match_params[-2:], (20, 40))
         self.assertIn(uid.bytes, match_params)
 
     def test_pantry_and_recipe_benchmarks_produce_markdown_reports(self):
@@ -196,6 +198,13 @@ class BenchmarkMetricsAndPlanTests(unittest.TestCase):
         self.assertTrue(recipe_report.all_passed)
         self.assertEqual(len(recipe_report.summaries), 1)
         self.assertIn("NFR-05", recipe_report.format_markdown())
+        # The benchmark must time the SQL the application runs, not a copy of it.
+        page_sql = RecipeRepository.build_match_queries(
+            user_id=uid, servings=2, expiry_alert_days=7, limit=20, offset=0
+        )[2].strip()
+        executed = [sql for sql, _params in conn.executed]
+        self.assertEqual(executed.count(page_sql), 7)
+        self.assertIn(f"EXPLAIN {page_sql}", [" ".join(s.split(None, 1)) for s in executed])
 
 
 if __name__ == "__main__":
