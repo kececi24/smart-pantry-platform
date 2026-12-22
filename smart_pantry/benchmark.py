@@ -217,24 +217,32 @@ def build_recipe_match_benchmark_query(
     sql = """
         WITH usable_stock AS (
             SELECT
-                p.ingredient_id,
+                agg.ingredient_id,
                 du.measurement_type,
-                SUM(p.remaining_quantity * u.base_multiplier) AS usable_base_qty,
-                SUM(CASE
-                    WHEN p.expiration_date IS NOT NULL
-                     AND p.expiration_date >= %s
-                     AND p.expiration_date <= %s
-                    THEN p.remaining_quantity * u.base_multiplier
-                    ELSE 0 END) AS expiring_base_qty
-            FROM PantryItems p
-            INNER JOIN Ingredients i ON i.ingredient_id = p.ingredient_id
-            INNER JOIN Units u ON u.unit_id = p.unit_id
+                SUM(agg.usable_qty_raw * u.base_multiplier) AS usable_base_qty,
+                SUM(agg.expiring_qty_raw * u.base_multiplier) AS expiring_base_qty
+            FROM (
+                SELECT
+                    p.ingredient_id,
+                    p.unit_id,
+                    SUM(p.remaining_quantity) AS usable_qty_raw,
+                    SUM(CASE
+                        WHEN p.expiration_date IS NOT NULL
+                         AND p.expiration_date >= %s
+                         AND p.expiration_date <= %s
+                        THEN p.remaining_quantity
+                        ELSE 0 END) AS expiring_qty_raw
+                FROM PantryItems p
+                WHERE p.user_id = %s
+                  AND p.remaining_quantity > 0
+                  AND (p.expiration_date IS NULL OR p.expiration_date >= %s)
+                GROUP BY p.ingredient_id, p.unit_id
+            ) agg
+            INNER JOIN Ingredients i ON i.ingredient_id = agg.ingredient_id
+            INNER JOIN Units u ON u.unit_id = agg.unit_id
             INNER JOIN Units du ON du.unit_id = i.default_unit_id
-            WHERE p.user_id = %s
-              AND p.remaining_quantity > 0
-              AND (p.expiration_date IS NULL OR p.expiration_date >= %s)
-              AND u.measurement_type = du.measurement_type
-            GROUP BY p.ingredient_id, du.measurement_type
+            WHERE u.measurement_type = du.measurement_type
+            GROUP BY agg.ingredient_id, du.measurement_type
         ),
         visible_recipes AS (
             SELECT r.recipe_id, r.title, r.base_servings, r.prep_time_in_minutes
@@ -254,39 +262,37 @@ def build_recipe_match_benchmark_query(
         ),
         recipe_line_eval AS (
             SELECT
-                vr.recipe_id,
-                vr.title,
-                vr.prep_time_in_minutes,
-                COUNT(ri.ingredient_id) AS total_lines,
+                ri.recipe_id,
+                COUNT(*) AS total_lines,
                 SUM(CASE
                     WHEN COALESCE(us.usable_base_qty, 0) >= (ri.required_quantity * ru.base_multiplier)
                     THEN 1 ELSE 0 END) AS matched_lines,
                 SUM(CASE
                     WHEN COALESCE(us.expiring_base_qty, 0) > 0
                     THEN 1 ELSE 0 END) AS expiring_lines_used
-            FROM visible_recipes vr
-            INNER JOIN RecipeIngredients ri ON ri.recipe_id = vr.recipe_id
+            FROM RecipeIngredients ri
             INNER JOIN Units ru ON ru.unit_id = ri.unit_id
             LEFT JOIN usable_stock us
               ON us.ingredient_id = ri.ingredient_id
              AND us.measurement_type = ru.measurement_type
-            GROUP BY vr.recipe_id, vr.title, vr.prep_time_in_minutes
+            GROUP BY ri.recipe_id
         )
         SELECT
-            recipe_id,
-            title,
-            prep_time_in_minutes,
-            total_lines,
-            matched_lines,
-            (total_lines - matched_lines) AS missing_lines,
-            expiring_lines_used,
-            CASE WHEN total_lines > 0 AND matched_lines = total_lines THEN 1 ELSE 0 END AS is_full_match
-        FROM recipe_line_eval
+            vr.recipe_id,
+            vr.title,
+            vr.prep_time_in_minutes,
+            rle.total_lines,
+            rle.matched_lines,
+            (rle.total_lines - rle.matched_lines) AS missing_lines,
+            rle.expiring_lines_used,
+            CASE WHEN rle.total_lines > 0 AND rle.matched_lines = rle.total_lines THEN 1 ELSE 0 END AS is_full_match
+        FROM recipe_line_eval rle
+        INNER JOIN visible_recipes vr ON vr.recipe_id = rle.recipe_id
         ORDER BY
             is_full_match DESC,
-            expiring_lines_used DESC,
+            rle.expiring_lines_used DESC,
             missing_lines ASC,
-            title ASC
+            vr.title ASC
         LIMIT %s OFFSET %s
     """
     uid_bytes = uuid_to_db(user_id)
