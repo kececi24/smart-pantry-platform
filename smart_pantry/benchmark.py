@@ -211,10 +211,90 @@ def _recipe_match_arguments(
     expiry_alert_days: int,
     page: int = 1,
     per_page: int = 20,
-) -> dict[str, object]:
-    """Arguments for the application's own Q-03 (``RecipeRepository.match_pantry``).
-
-    No dietary tags are applied, so every visible recipe is ranked (worst case).
+) -> tuple[str, tuple[object, ...]]:
+    """Build parameterized Milestone 2 Q-03 CTE query for NFR-05 paginated matching benchmark."""
+    alert_cutoff = reference_date.fromordinal(reference_date.toordinal() + max(0, expiry_alert_days))
+    offset = (max(1, page) - 1) * max(1, min(100, per_page))
+    sql = """
+        WITH usable_stock AS (
+            SELECT
+                agg.ingredient_id,
+                du.measurement_type,
+                SUM(agg.usable_qty_raw * u.base_multiplier) AS usable_base_qty,
+                SUM(agg.expiring_qty_raw * u.base_multiplier) AS expiring_base_qty
+            FROM (
+                SELECT
+                    p.ingredient_id,
+                    p.unit_id,
+                    SUM(p.remaining_quantity) AS usable_qty_raw,
+                    SUM(CASE
+                        WHEN p.expiration_date IS NOT NULL
+                         AND p.expiration_date >= %s
+                         AND p.expiration_date <= %s
+                        THEN p.remaining_quantity
+                        ELSE 0 END) AS expiring_qty_raw
+                FROM PantryItems p
+                WHERE p.user_id = %s
+                  AND p.remaining_quantity > 0
+                  AND (p.expiration_date IS NULL OR p.expiration_date >= %s)
+                GROUP BY p.ingredient_id, p.unit_id
+            ) agg
+            INNER JOIN Ingredients i ON i.ingredient_id = agg.ingredient_id
+            INNER JOIN Units u ON u.unit_id = agg.unit_id
+            INNER JOIN Units du ON du.unit_id = i.default_unit_id
+            WHERE u.measurement_type = du.measurement_type
+            GROUP BY agg.ingredient_id, du.measurement_type
+        ),
+        visible_recipes AS (
+            SELECT r.recipe_id, r.title, r.base_servings, r.prep_time_in_minutes
+            FROM Recipes r
+            WHERE (r.status = 'published' OR r.author_id = %s)
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM UserDietaryTags udt
+                  WHERE udt.user_id = %s
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM RecipeDietaryTags rdt
+                        WHERE rdt.recipe_id = r.recipe_id
+                          AND rdt.tag_id = udt.tag_id
+                    )
+              )
+        ),
+        recipe_line_eval AS (
+            SELECT
+                ri.recipe_id,
+                COUNT(*) AS total_lines,
+                SUM(CASE
+                    WHEN COALESCE(us.usable_base_qty, 0) >= (ri.required_quantity * ru.base_multiplier)
+                    THEN 1 ELSE 0 END) AS matched_lines,
+                SUM(CASE
+                    WHEN COALESCE(us.expiring_base_qty, 0) > 0
+                    THEN 1 ELSE 0 END) AS expiring_lines_used
+            FROM RecipeIngredients ri
+            INNER JOIN Units ru ON ru.unit_id = ri.unit_id
+            LEFT JOIN usable_stock us
+              ON us.ingredient_id = ri.ingredient_id
+             AND us.measurement_type = ru.measurement_type
+            GROUP BY ri.recipe_id
+        )
+        SELECT
+            vr.recipe_id,
+            vr.title,
+            vr.prep_time_in_minutes,
+            rle.total_lines,
+            rle.matched_lines,
+            (rle.total_lines - rle.matched_lines) AS missing_lines,
+            rle.expiring_lines_used,
+            CASE WHEN rle.total_lines > 0 AND rle.matched_lines = rle.total_lines THEN 1 ELSE 0 END AS is_full_match
+        FROM recipe_line_eval rle
+        INNER JOIN visible_recipes vr ON vr.recipe_id = rle.recipe_id
+        ORDER BY
+            is_full_match DESC,
+            rle.expiring_lines_used DESC,
+            missing_lines ASC,
+            vr.title ASC
+        LIMIT %s OFFSET %s
     """
     return {
         "user_id": user_id,

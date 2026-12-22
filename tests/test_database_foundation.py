@@ -14,7 +14,7 @@ class MigrationContractTests(unittest.TestCase):
         migrations = discover_migrations(ROOT / "migrations")
         self.assertEqual(
             [migration.version for migration in migrations],
-            [1, 2, 3, 4, 5, 6, 7, 8],
+            [1, 2, 3, 4, 5, 6, 7, 8, 9],
         )
         self.assertTrue(all(migration.up_path.exists() for migration in migrations))
         self.assertTrue(all(migration.down_path.exists() for migration in migrations))

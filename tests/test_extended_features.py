@@ -269,7 +269,7 @@ class _DummySplitPantryRepo:
 class ExtendedMigrationsAndValidationTests(unittest.TestCase):
     def test_migrations_006_through_008_pair_up_and_down_and_cover_24_tables(self):
         migrations = discover_migrations(MIGRATIONS_DIR)
-        self.assertEqual([m.version for m in migrations], [1, 2, 3, 4, 5, 6, 7, 8])
+        self.assertEqual([m.version for m in migrations], [1, 2, 3, 4, 5, 6, 7, 8, 9])
 
         sql_006 = migrations[5].up_path.read_text(encoding="utf-8")
         sql_007 = migrations[6].up_path.read_text(encoding="utf-8")

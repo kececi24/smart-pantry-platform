@@ -46,7 +46,9 @@
     <div class="columns is-multiline">
       {% for img in detail.images %}
         <div class="column is-half">
-          <img src="{{ url_for('feed.media', storage_key=img.storage_key) }}" alt="{{ img.alt_text or 'Photo ' ~ img.display_order }}" width="{{ img.width }}" height="{{ img.height }}" style="width: 100%; height: auto;">
+          <div class="feed-gallery-frame">
+            <img class="feed-gallery-image" src="{{ url_for('feed.media', storage_key=img.storage_key) }}" alt="{{ img.alt_text or 'Photo ' ~ img.display_order }}" width="{{ img.width }}" height="{{ img.height }}" loading="lazy">
+          </div>
           {% if img.is_cover %}<span class="tag is-info is-light">Cover</span>{% endif %}
           {% if is_author %}
             <div class="buttons are-small mt-1">

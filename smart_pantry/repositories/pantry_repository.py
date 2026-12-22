@@ -313,6 +313,20 @@ class PantryRepository:
             expiry_alert_days=expiry_alert_days,
         )
         order_by = PANTRY_SORT_CLAUSES.get(sort, PANTRY_SORT_CLAUSES["expiry_asc"])
+        cleaned_status = (status or "").strip().lower()
+        needs_ingredient_join = bool((query or "").strip()) or sort == "ingredient_asc"
+        if needs_ingredient_join:
+            join_keyword = "STRAIGHT_JOIN" if ingredient_id is None else "INNER JOIN"
+            inner_ingredient_join = (
+                f"{join_keyword} Ingredients i ON i.ingredient_id = p.ingredient_id"
+            )
+        else:
+            inner_ingredient_join = ""
+        inner_order_by = (
+            "p.expiration_date ASC, p.created_at ASC, p.pantry_item_id ASC"
+            if sort == "expiry_asc" and cleaned_status in ("expiring", "expired")
+            else order_by
+        )
         safe_page = max(1, int(page))
         safe_per_page = max(1, min(100, int(per_page)))
         offset = (safe_page - 1) * safe_per_page
@@ -320,7 +334,7 @@ class PantryRepository:
         count_sql = f"""
             SELECT COUNT(*) AS total
             FROM PantryItems p
-            INNER JOIN Ingredients i ON i.ingredient_id = p.ingredient_id
+            {inner_ingredient_join}
             {where_clause}
         """
         # Deferred join limits correlated reference-count subqueries to <= per_page rows.
@@ -329,9 +343,9 @@ class PantryRepository:
             FROM (
                 SELECT p.pantry_item_id
                 FROM PantryItems p
-                INNER JOIN Ingredients i ON i.ingredient_id = p.ingredient_id
+                {inner_ingredient_join}
                 {where_clause}
-                ORDER BY {order_by}
+                ORDER BY {inner_order_by}
                 LIMIT %s OFFSET %s
             ) page_ids
             INNER JOIN PantryItems p ON p.pantry_item_id = page_ids.pantry_item_id
@@ -462,7 +476,76 @@ class PantryRepository:
             reference_date=reference_date,
             expiry_alert_days=expiry_alert_days,
         )
+        needs_ingredient_join = bool((query or "").strip())
+        lot_agg_ingredient_join = (
+            "INNER JOIN Ingredients i ON i.ingredient_id = p.ingredient_id"
+            if needs_ingredient_join
+            else ""
+        )
         sql = f"""
+            WITH lot_agg AS (
+                SELECT
+                    p.ingredient_id,
+                    p.unit_id,
+                    SUM(CASE
+                        WHEN p.remaining_quantity > 0
+                         AND (p.expiration_date IS NULL OR p.expiration_date >= %s)
+                        THEN p.remaining_quantity
+                        ELSE 0 END) AS usable_qty_raw,
+                    SUM(CASE
+                        WHEN p.remaining_quantity > 0
+                         AND (p.expiration_date IS NULL OR p.expiration_date > %s)
+                        THEN p.remaining_quantity
+                        ELSE 0 END) AS available_qty_raw,
+                    SUM(CASE
+                        WHEN p.remaining_quantity > 0
+                         AND p.expiration_date IS NOT NULL
+                         AND p.expiration_date >= %s
+                         AND p.expiration_date <= %s
+                        THEN p.remaining_quantity
+                        ELSE 0 END) AS expiring_qty_raw,
+                    SUM(CASE
+                        WHEN p.remaining_quantity > 0
+                         AND p.expiration_date IS NOT NULL
+                         AND p.expiration_date < %s
+                        THEN p.remaining_quantity
+                        ELSE 0 END) AS expired_qty_raw,
+                    SUM(CASE
+                        WHEN p.remaining_quantity > 0
+                         AND (p.expiration_date IS NULL OR p.expiration_date >= %s)
+                        THEN 1 ELSE 0 END) AS usable_lots_raw,
+                    SUM(CASE
+                        WHEN p.remaining_quantity > 0
+                         AND p.expiration_date IS NOT NULL
+                         AND p.expiration_date >= %s
+                         AND p.expiration_date <= %s
+                        THEN 1 ELSE 0 END) AS expiring_lots_raw,
+                    SUM(CASE
+                        WHEN p.remaining_quantity > 0
+                         AND p.expiration_date IS NOT NULL
+                         AND p.expiration_date < %s
+                        THEN 1 ELSE 0 END) AS expired_lots_raw,
+                    SUM(CASE
+                        WHEN p.remaining_quantity = 0
+                        THEN 1 ELSE 0 END) AS depleted_lots_raw,
+                    SUM(CASE
+                        WHEN p.remaining_quantity > 0
+                         AND p.expiration_date IS NULL
+                        THEN 1 ELSE 0 END) AS unknown_expiry_lots_raw,
+                    SUM(CASE
+                        WHEN p.remaining_quantity > 0
+                        THEN 1 ELSE 0 END) AS positive_lots_raw,
+                    MIN(CASE
+                        WHEN p.remaining_quantity > 0
+                         AND p.expiration_date IS NOT NULL
+                         AND p.expiration_date >= %s
+                        THEN p.expiration_date
+                        ELSE NULL END) AS min_usable_expiry
+                FROM PantryItems p
+                {lot_agg_ingredient_join}
+                {where_clause}
+                GROUP BY p.ingredient_id, p.unit_id
+            )
             SELECT
                 i.ingredient_id,
                 i.name AS ingredient_name,
@@ -471,74 +554,50 @@ class PantryRepository:
                 du.symbol AS canonical_unit_symbol,
                 du.measurement_type,
                 COALESCE(SUM(CASE
-                    WHEN p.remaining_quantity > 0
-                     AND (p.expiration_date IS NULL OR p.expiration_date >= %s)
-                     AND u.measurement_type = du.measurement_type
-                    THEN (p.remaining_quantity * u.base_multiplier) / du.base_multiplier
+                    WHEN u.measurement_type = du.measurement_type
+                    THEN (a.usable_qty_raw * u.base_multiplier) / du.base_multiplier
                     ELSE 0 END), 0) AS usable_quantity,
                 COALESCE(SUM(CASE
-                    WHEN p.remaining_quantity > 0
-                     AND (p.expiration_date IS NULL OR p.expiration_date > %s)
-                     AND u.measurement_type = du.measurement_type
-                    THEN (p.remaining_quantity * u.base_multiplier) / du.base_multiplier
+                    WHEN u.measurement_type = du.measurement_type
+                    THEN (a.available_qty_raw * u.base_multiplier) / du.base_multiplier
                     ELSE 0 END), 0) AS available_quantity,
                 COALESCE(SUM(CASE
-                    WHEN p.remaining_quantity > 0
-                     AND p.expiration_date IS NOT NULL
-                     AND p.expiration_date >= %s
-                     AND p.expiration_date <= %s
-                     AND u.measurement_type = du.measurement_type
-                    THEN (p.remaining_quantity * u.base_multiplier) / du.base_multiplier
+                    WHEN u.measurement_type = du.measurement_type
+                    THEN (a.expiring_qty_raw * u.base_multiplier) / du.base_multiplier
                     ELSE 0 END), 0) AS expiring_quantity,
                 COALESCE(SUM(CASE
-                    WHEN p.remaining_quantity > 0
-                     AND p.expiration_date IS NOT NULL
-                     AND p.expiration_date < %s
-                     AND u.measurement_type = du.measurement_type
-                    THEN (p.remaining_quantity * u.base_multiplier) / du.base_multiplier
+                    WHEN u.measurement_type = du.measurement_type
+                    THEN (a.expired_qty_raw * u.base_multiplier) / du.base_multiplier
                     ELSE 0 END), 0) AS expired_quantity,
                 COALESCE(SUM(CASE
-                    WHEN p.remaining_quantity > 0
-                     AND (p.expiration_date IS NULL OR p.expiration_date >= %s)
-                     AND u.measurement_type = du.measurement_type
-                    THEN 1 ELSE 0 END), 0) AS usable_lot_count,
+                    WHEN u.measurement_type = du.measurement_type
+                    THEN a.usable_lots_raw
+                    ELSE 0 END), 0) AS usable_lot_count,
                 COALESCE(SUM(CASE
-                    WHEN p.remaining_quantity > 0
-                     AND p.expiration_date IS NOT NULL
-                     AND p.expiration_date >= %s
-                     AND p.expiration_date <= %s
-                     AND u.measurement_type = du.measurement_type
-                    THEN 1 ELSE 0 END), 0) AS expiring_lot_count,
+                    WHEN u.measurement_type = du.measurement_type
+                    THEN a.expiring_lots_raw
+                    ELSE 0 END), 0) AS expiring_lot_count,
                 COALESCE(SUM(CASE
-                    WHEN p.remaining_quantity > 0
-                     AND p.expiration_date IS NOT NULL
-                     AND p.expiration_date < %s
-                     AND u.measurement_type = du.measurement_type
-                    THEN 1 ELSE 0 END), 0) AS expired_lot_count,
+                    WHEN u.measurement_type = du.measurement_type
+                    THEN a.expired_lots_raw
+                    ELSE 0 END), 0) AS expired_lot_count,
+                COALESCE(SUM(a.depleted_lots_raw), 0) AS depleted_lot_count,
                 COALESCE(SUM(CASE
-                    WHEN p.remaining_quantity = 0
-                    THEN 1 ELSE 0 END), 0) AS depleted_lot_count,
+                    WHEN u.measurement_type = du.measurement_type
+                    THEN a.unknown_expiry_lots_raw
+                    ELSE 0 END), 0) AS unknown_expiry_lot_count,
                 COALESCE(SUM(CASE
-                    WHEN p.remaining_quantity > 0
-                     AND p.expiration_date IS NULL
-                     AND u.measurement_type = du.measurement_type
-                    THEN 1 ELSE 0 END), 0) AS unknown_expiry_lot_count,
-                COALESCE(SUM(CASE
-                    WHEN p.remaining_quantity > 0
-                     AND u.measurement_type <> du.measurement_type
-                    THEN 1 ELSE 0 END), 0) AS incompatible_lot_count,
+                    WHEN u.measurement_type <> du.measurement_type
+                    THEN a.positive_lots_raw
+                    ELSE 0 END), 0) AS incompatible_lot_count,
                 MIN(CASE
-                    WHEN p.remaining_quantity > 0
-                     AND p.expiration_date IS NOT NULL
-                     AND p.expiration_date >= %s
-                     AND u.measurement_type = du.measurement_type
-                    THEN p.expiration_date
+                    WHEN u.measurement_type = du.measurement_type
+                    THEN a.min_usable_expiry
                     ELSE NULL END) AS earliest_usable_expiry
-            FROM PantryItems p
-            INNER JOIN Ingredients i ON i.ingredient_id = p.ingredient_id
-            INNER JOIN Units u ON u.unit_id = p.unit_id
+            FROM lot_agg a
+            INNER JOIN Ingredients i ON i.ingredient_id = a.ingredient_id
+            INNER JOIN Units u ON u.unit_id = a.unit_id
             INNER JOIN Units du ON du.unit_id = i.default_unit_id
-            {where_clause}
             GROUP BY
                 i.ingredient_id,
                 i.name,

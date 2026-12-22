@@ -13,8 +13,8 @@
     {% endif %}
   </p>
   {% if post.cover_storage_key %}
-    <a href="{{ url_for('feed.show', post_id=post.post_id) }}">
-      <img class="mt-2" src="{{ url_for('feed.media', storage_key=post.cover_storage_key) }}" alt="Photo for this post" loading="lazy" style="max-height: 320px; object-fit: cover; width: 100%;">
+    <a class="feed-cover-link" href="{{ url_for('feed.show', post_id=post.post_id) }}">
+      <img class="feed-cover-image" src="{{ url_for('feed.media', storage_key=post.cover_storage_key) }}" alt="Photo for this post" loading="lazy">
     </a>
   {% endif %}
   {% if post.recipe_title %}
