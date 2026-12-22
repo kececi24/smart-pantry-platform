@@ -18,6 +18,7 @@ from smart_pantry.core.database import connect_from_config
 from smart_pantry.core.errors import (
     AuthorizationError,
     ConflictError,
+    NotFoundError,
     ValidationError,
 )
 from smart_pantry.core.identifiers import new_uuid7, uuid_to_db
@@ -354,6 +355,33 @@ class LiveRecipeRepositoryTests(unittest.TestCase):
         )
         self.assertEqual(shortages[0].ingredient_id, 14)
         self.assertEqual(shortages[0].quantity, Decimal("500.000000"))
+
+    def test_edit_ingredient_line(self):
+        """FR-08: owners change a line; bad units, strangers, and missing lines fail."""
+        conn = self.connection
+        recipe_id = self._published("Editable", ((1, 100),))
+
+        def edit(user=self.member, ingredient=1, unit=2, quantity="0.5"):
+            return RecipeService.update_ingredient(
+                user, recipe_id, ingredient, unit_id=unit,
+                required_quantity=quantity, preparation_note="rinsed", connection=conn,
+            )
+
+        edit()
+        edit()  # Saving unchanged values is not an error.
+        for error, changes in (
+            (ValidationError, {"unit": 4}),
+            (ValidationError, {"quantity": "0"}),
+            (NotFoundError, {"ingredient": 2}),
+            (AuthorizationError, {"user": new_uuid7()}),
+        ):
+            with self.subTest(changes), self.assertRaises(error):
+                edit(**changes)
+        (line,) = RecipeRepository.list_ingredients(conn, recipe_id)
+        self.assertEqual(
+            (line.unit_id, line.required_quantity, line.preparation_note),
+            (2, Decimal("0.5"), "rinsed"),
+        )
 
     def _published(self, title, lines, prep=10):
         """Insert a published two-serving recipe with (ingredient, grams) lines."""

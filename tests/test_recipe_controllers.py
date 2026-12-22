@@ -173,6 +173,7 @@ class RecipeControllerOfflineTests(unittest.TestCase):
             ("POST", "/recipes/"),
             ("POST", "/recipes/7/edit"),
             ("POST", "/recipes/7/lines"),
+            ("POST", "/recipes/7/lines/14/edit"),
             ("POST", "/recipes/7/lines/14/delete"),
             ("POST", "/recipes/7/tags"),
             ("POST", "/recipes/7/publish"),
@@ -305,7 +306,40 @@ class RecipeControllerOfflineTests(unittest.TestCase):
         body = edit.get_data(as_text=True)
         self.assertIn("Edit recipe", body)
         self.assertIn("Ingredient lines", body)
+        self.assertIn("Add ingredient line", body)
         _extract_csrf(body)
+
+    def test_edit_ingredient_line(self):
+        """FR-08: a line opens prefilled, saves, and reopens after a rejected change."""
+        self._set_session_cookie(self.users[self.member_id])
+        with patch.object(
+            RecipeService, "get_owned_detail", return_value=_detail(author_id=self.member_id)
+        ), patch.object(RecipeService, "get_form_options", return_value=_FORM_OPTIONS):
+            body = self.client.get("/recipes/7/edit?edit_line=14").get_data(as_text=True)
+            unknown = self.client.get("/recipes/7/edit?edit_line=99").get_data(as_text=True)
+        self.assertIn('action="/recipes/7/lines/14/edit"', body)
+        self.assertIn('value="500"', body)
+        self.assertIn('value="1" selected', body)
+        self.assertIn("Save ingredient line", body)
+        self.assertIn("Add ingredient line", unknown)
+
+        data = {"unit_id": "1", "required_quantity": "250", "preparation_note": "diced"}
+        with patch.object(RecipeService, "update_ingredient") as update:
+            self.assertEqual(
+                self.client.post("/recipes/7/lines/14/edit", data=data).status_code, 403
+            )
+            update.assert_not_called()
+            data["csrf_token"] = _extract_csrf(body)
+            saved = self.client.post("/recipes/7/lines/14/edit", data=data)
+            self.assertEqual(update.call_args.args, (self.member_id, 7, 14))
+            self.assertEqual(
+                update.call_args.kwargs,
+                {"unit_id": 1, "required_quantity": "250", "preparation_note": "diced"},
+            )
+            update.side_effect = ValidationError("Bad unit.")
+            rejected = self.client.post("/recipes/7/lines/14/edit", data=data)
+        self.assertEqual(saved.headers["Location"], "/recipes/7/edit")
+        self.assertEqual(rejected.headers["Location"], "/recipes/7/edit?edit_line=14")
 
 
 if __name__ == "__main__":

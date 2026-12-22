@@ -57,8 +57,9 @@
       <div class="box mt-5">
         <h2 class="title is-5">Ingredient lines</h2>
         {% if detail and detail.ingredients %}
+          <div class="table-container">
           <table class="table is-fullwidth is-striped">
-            <thead><tr><th>Ingredient</th><th>Quantity</th><th>Unit</th><th>Note</th><th></th></tr></thead>
+            <thead><tr><th>Ingredient</th><th>Quantity</th><th>Unit</th><th>Note</th><th>Actions</th></tr></thead>
             <tbody>
               {% for line in detail.ingredients %}
                 <tr>
@@ -67,24 +68,31 @@
                   <td>{{ unit_symbols.get(line.unit_id, line.unit_id) }}</td>
                   <td>{{ line.preparation_note or '—' }}</td>
                   <td>
-                    <form method="post" action="{{ url_for('recipes.remove_line', recipe_id=recipe.recipe_id, ingredient_id=line.ingredient_id) }}">
+                    {% set line_name = ingredient_names.get(line.ingredient_id, line.ingredient_id) %}
+                    <form class="buttons are-small is-flex-wrap-nowrap" method="post" action="{{ url_for('recipes.remove_line', recipe_id=recipe.recipe_id, ingredient_id=line.ingredient_id) }}">
                       {{ csrf_field() }}
-                      <button class="button is-small is-danger is-light" type="submit">Remove</button>
+                      <a class="button is-link is-light" href="{{ url_for('recipes.edit', recipe_id=recipe.recipe_id, edit_line=line.ingredient_id) }}#line-form" aria-label="Edit {{ line_name }}">Edit</a>
+                      <button class="button is-danger is-light" type="submit" aria-label="Remove {{ line_name }}">Remove</button>
                     </form>
                   </td>
                 </tr>
               {% endfor %}
             </tbody>
           </table>
+          </div>
         {% else %}
           <p class="help">Add at least one ingredient line before publishing.</p>
         {% endif %}
 
-        <form method="post" action="{{ url_for('recipes.add_line', recipe_id=recipe.recipe_id) }}" class="mt-4">
+        <form id="line-form" method="post" action="{{ url_for('recipes.update_line', recipe_id=recipe.recipe_id, ingredient_id=editing_line.ingredient_id) if editing_line else url_for('recipes.add_line', recipe_id=recipe.recipe_id) }}" class="mt-4">
           {{ csrf_field() }}
           <div class="columns is-variable is-4">
             <div class="column">
               <label class="label" for="line-ingredient">Ingredient</label>
+              {% if editing_line %}
+              <input class="input" id="line-ingredient" value="{{ ingredient_names.get(editing_line.ingredient_id, editing_line.ingredient_id) }}" readonly>
+              <p class="help">To use a different ingredient, remove this line and add a new one.</p>
+              {% else %}
               <div class="select is-fullwidth">
                 <select id="line-ingredient" name="ingredient_id" required>
                   {% for ingredient_id, name in ingredient_options %}
@@ -93,27 +101,29 @@
                 </select>
               </div>
               <p class="help">Missing one? <a href="{{ url_for('ingredients.create_custom', next=url_for('recipes.edit', recipe_id=recipe.recipe_id)) }}">Add a custom ingredient</a>.</p>
+              {% endif %}
             </div>
             <div class="column">
               <label class="label" for="line-unit">Unit</label>
               <div class="select is-fullwidth">
                 <select id="line-unit" name="unit_id" required>
                   {% for unit_id, symbol, dimension in unit_options %}
-                    <option value="{{ unit_id }}">{{ symbol }} ({{ dimension }})</option>
+                    <option value="{{ unit_id }}" {% if editing_line and unit_id == editing_line.unit_id %}selected{% endif %}>{{ symbol }} ({{ dimension }})</option>
                   {% endfor %}
                 </select>
               </div>
             </div>
             <div class="column">
               <label class="label" for="line-quantity">Quantity</label>
-              <input class="input" id="line-quantity" name="required_quantity" type="number" min="0.000001" step="any" required>
+              <input class="input" id="line-quantity" name="required_quantity" type="number" min="0.000001" step="any" value="{{ '{:f}'.format(editing_line.required_quantity.normalize()) if editing_line }}" required>
             </div>
           </div>
           <div class="field mt-3">
             <label class="label" for="line-note">Preparation note (optional)</label>
-            <input class="input" id="line-note" name="preparation_note">
+            <input class="input" id="line-note" name="preparation_note" maxlength="255" value="{{ editing_line.preparation_note or '' if editing_line }}">
           </div>
-          <button class="button is-link" type="submit">Add ingredient line</button>
+          <button class="button is-link" type="submit">{{ 'Save ingredient line' if editing_line else 'Add ingredient line' }}</button>
+          {% if editing_line %}<a class="button is-ghost" href="{{ url_for('recipes.edit', recipe_id=recipe.recipe_id) }}">Cancel</a>{% endif %}
         </form>
       </div>
 
@@ -142,7 +152,7 @@
         {% else %}
           <p class="help">This recipe is a private draft.</p>
         {% endif %}
-        <div class="field is-grouped mt-3">
+        <div class="field is-grouped is-grouped-multiline mt-3">
           {% if recipe.status == 'published' %}
             <form method="post" action="{{ url_for('recipes.unpublish', recipe_id=recipe.recipe_id) }}">
               {{ csrf_field() }}<button class="button is-warning" type="submit">Unpublish</button>

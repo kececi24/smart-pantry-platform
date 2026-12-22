@@ -79,6 +79,7 @@ def _render_form(
     detail=None,
     form: dict[str, object] | None = None,
     selected_tag_ids=(),
+    editing_line=None,
     status_code: int = 200,
     field_errors: dict[str, str] | None = None,
     form_error: str | None = None,
@@ -91,6 +92,7 @@ def _render_form(
             detail=detail,
             form=form or {},
             selected_tag_ids=set(selected_tag_ids),
+            editing_line=editing_line,
             ingredient_options=ingredient_options,
             unit_options=unit_options,
             ingredient_names={item_id: name for item_id, name in ingredient_options},
@@ -427,9 +429,14 @@ def edit(recipe_id: int):
     except ApplicationError as exc:
         flash(exc.message, "danger")
         return redirect(url_for("recipes.mine"))
+    edit_line_id = _parse_int(request.args.get("edit_line"))
     return _render_form(
         recipe=detail.recipe,
         detail=detail,
+        editing_line=next(
+            (line for line in detail.ingredients if line.ingredient_id == edit_line_id),
+            None,
+        ),
         form={
             "title": detail.recipe.title,
             "instructions": detail.recipe.instructions or "",
@@ -508,6 +515,33 @@ def add_line(recipe_id: int):
         flash(exc.message, "danger")
     else:
         flash("Ingredient line added.", "success")
+    return redirect(url_for("recipes.edit", recipe_id=recipe_id))
+
+
+@recipes_bp.route(
+    "/<int:recipe_id>/lines/<int:ingredient_id>/edit", methods=["POST"]
+)
+@login_required
+def update_line(recipe_id: int, ingredient_id: int):
+    """Change the quantity, unit, or note of an owned recipe line (FR-08)."""
+    validate_csrf(request.form.get("csrf_token"))
+    viewer = current_user()
+    assert viewer is not None
+    try:
+        RecipeService.update_ingredient(
+            viewer.user_id,
+            recipe_id,
+            ingredient_id,
+            unit_id=_parse_int(request.form.get("unit_id")),
+            required_quantity=request.form.get("required_quantity", ""),
+            preparation_note=request.form.get("preparation_note", ""),
+        )
+    except ApplicationError as exc:
+        flash(exc.message, "danger")
+        return redirect(
+            url_for("recipes.edit", recipe_id=recipe_id, edit_line=ingredient_id)
+        )
+    flash("Ingredient line updated.", "success")
     return redirect(url_for("recipes.edit", recipe_id=recipe_id))
 
 

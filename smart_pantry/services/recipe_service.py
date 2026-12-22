@@ -334,7 +334,7 @@ class RecipeService:
         note = validate_preparation_note(preparation_note)
 
         with transaction(connection) as conn:
-            _get_owned(conn, recipe_id, user_id)
+            _get_owned(conn, recipe_id, user_id, lock=True)
             existing = RecipeRepository.list_ingredients(conn, recipe_id)
             if not any(line.ingredient_id == ingredient for line in existing):
                 raise NotFoundError("Recipe line not found.")

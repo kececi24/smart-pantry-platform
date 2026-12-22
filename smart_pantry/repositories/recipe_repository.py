@@ -434,6 +434,11 @@ class RecipeRepository:
         required_quantity: Decimal,
         preparation_note: str | None,
     ) -> RecipeIngredient:
+        """Update an existing line; the service confirms it exists first.
+
+        MySQL reports zero affected rows when the submitted values are unchanged,
+        so the row count cannot be used to detect a missing line.
+        """
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -448,7 +453,6 @@ class RecipeRepository:
                         ingredient_id,
                     ),
                 )
-                affected = cursor.rowcount
         except Exception as exc:
             if _has_error_code(exc, 1452):
                 raise ValidationError(
@@ -456,8 +460,6 @@ class RecipeRepository:
                     field_errors={"unit_id": "Select a valid unit."},
                 ) from exc
             raise
-        if affected == 0:
-            raise NotFoundError("That recipe line does not exist.")
         return RecipeIngredient(
             recipe_id=recipe_id,
             ingredient_id=ingredient_id,
