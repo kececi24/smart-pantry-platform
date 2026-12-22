@@ -342,8 +342,16 @@ class ConsumptionRepository:
                            ) AS allocated_base
                     FROM ranked_lots
                 )
+                -- Round each deduction up to the column's 6 places, capped at the
+                -- lot's balance. Rounding to nearest can drop below the need
+                -- (1 pc from a dozen lot: 0.083333 dozen = 0.999996 pc) and make
+                -- the service report a shortage that does not exist.
                 SELECT pantry_item_id,
-                       ROUND(allocated_base / base_multiplier, 6) AS quantity
+                       LEAST(
+                           CEILING(allocated_base / base_multiplier * 1000000)
+                               * 0.000001,
+                           restored_quantity
+                       ) AS quantity
                 FROM allocated_lots
                 WHERE allocated_base > 0
                 ORDER BY ingredient_id, created_at, pantry_item_id

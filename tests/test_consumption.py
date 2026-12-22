@@ -113,6 +113,8 @@ class ConsumptionValidationTests(unittest.TestCase):
         self.assertIn("PARTITION BY ingredient_id", sql)
         self.assertIn("ROWS UNBOUNDED PRECEDING", sql)
         self.assertNotIn("1 PRECEDING", sql)
+        self.assertIn("CEILING(allocated_base / base_multiplier * 1000000)", sql)
+        self.assertNotIn("ROUND(allocated_base", sql)
         self.assertNotIn(str(user_id), sql)
         self.assertIn(uuid_to_db(user_id), params)
         self.assertEqual(allocations[0].pantry_item_id, 10)
@@ -263,6 +265,24 @@ class LiveConsumptionTests(unittest.TestCase):
         self.assertEqual(self._remaining(newer_g), Decimal("150.000000"))
         self.assertEqual(self._remaining(expired), Decimal("1000.000000"))
         self.assertEqual(self._remaining(foreign_lot), Decimal("1000.000000"))
+
+    def test_cooking_from_a_coarser_unit_rounds_up_instead_of_failing(self):
+        # 1 egg (pc) from a lot kept in dozens is 0.0833... dozen; rounding to
+        # nearest gave 0.083333 dozen = 0.999996 pc and a false shortage.
+        dozen_lot = self._create_lot(quantity="1", ingredient_id=9, unit_id=10)
+        recipe_id = self._create_recipe(
+            required_quantity="1", ingredient_id=9, unit_id=9, base_servings=1
+        )
+
+        event = ConsumptionService.record_cooking(
+            self.user_id, recipe_id, 1, connection=self.connection
+        )
+
+        self.assertEqual(
+            [(line.pantry_item_id, line.quantity_deducted) for line in event.deductions],
+            [(dozen_lot, Decimal("0.083334"))],
+        )
+        self.assertEqual(self._remaining(dozen_lot), Decimal("0.916666"))
 
     def test_failure_and_insufficient_stock_roll_back_every_change(self):
         lot_id = self._create_lot(quantity="10")
