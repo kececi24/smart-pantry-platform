@@ -25,10 +25,12 @@
         </div>
         <div class="column">
           <label class="label" for="recipe-search-sort">Sort by</label>
+          {% if match_mode %}<input type="hidden" name="sort" value="{{ search_values.sort }}">{% endif %}
           <div class="select is-fullwidth">
-            <select id="recipe-search-sort" name="sort">
+            <select id="recipe-search-sort" {% if match_mode %}disabled{% else %}name="sort"{% endif %}>
+              {% if match_mode %}<option selected>Best pantry match</option>{% endif %}
               {% for option in sort_orders %}
-                <option value="{{ option }}" {% if option == search_values.sort %}selected{% endif %}>{{ option|replace('_', ' ')|capitalize }}</option>
+                <option value="{{ option }}" {% if option == search_values.sort and not match_mode %}selected{% endif %}>{{ option|replace('_', ' ')|capitalize }}</option>
               {% endfor %}
             </select>
           </div>
@@ -68,23 +70,10 @@
         </label>
       </div>
       {% if match_mode %}
-        {% if available_allergens %}
-      <fieldset class="field mb-3">
-        <legend class="label is-small">Exclude allergens</legend>
-        <div class="field is-grouped is-grouped-multiline">
-          {% for alg in available_allergens %}
-            <label class="checkbox">
-              <input type="checkbox" name="exclude_allergen_ids" value="{{ alg.allergen_id }}" {% if alg.allergen_id in search_values.exclude_allergen_ids %}checked{% endif %}>
-              {{ alg.name }}
-            </label>
-          {% endfor %}
-        </div>
-      </fieldset>
-      {% endif %}
-
       <div class="field mb-3">
           <label class="label" for="recipe-match-servings">Servings to match</label>
           <input class="input" id="recipe-match-servings" name="servings" type="number" min="1" value="{{ search_values.servings }}">
+          <p class="help">Fully cookable recipes come first, then fewest missing ingredients, then most ingredients using soon-expiring stock. Your saved dietary preferences apply.</p>
         </div>
       {% endif %}
 

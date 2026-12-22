@@ -218,13 +218,19 @@ class RecipeServiceUnitTests(unittest.TestCase):
             user_id=self.author,
             expiry_alert_days=14,
             preferred_sort_order="expiry",
+            dietary_tags=(DietaryTag(tag_id=3, name="Gluten-Free"),),
         )
         with patch.object(
             PreferenceRepository, "get_for_user", return_value=preferences
-        ), patch.object(RecipeRepository, "match_pantry", return_value=[]) as match:
+        ), patch.object(
+            RecipeRepository, "match_pantry", return_value=([], 0)
+        ) as match:
             RecipeService.match_pantry(
-                self.author, servings=3, connection=self.conn
+                self.author, servings=3, tag_ids=(1, 3), title="  soup ",
+                connection=self.conn,
             )
+        self.assertEqual(match.call_args.kwargs["required_tag_ids"], (1, 3))
+        self.assertEqual(match.call_args.kwargs["title"], "soup")
         self.assertEqual(match.call_args.kwargs["servings"], 3)
         self.assertEqual(match.call_args.kwargs["expiry_alert_days"], 14)
 
@@ -337,7 +343,9 @@ class LiveRecipeRepositoryTests(unittest.TestCase):
                    VALUES (%s, 14, 1, 1000, 1000, 'Fridge', %s)""",
                 (uuid_to_db(self.member), date.today() + timedelta(days=2)),
             )
-        matches = RecipeService.match_pantry(self.member, servings=2, connection=conn)
+        matches, _ = RecipeService.match_pantry(
+            self.member, servings=2, title="Tomato Soup", connection=conn
+        )
         match = next(m for m in matches if m.recipe.recipe_id == created.recipe_id)
         self.assertTrue(match.full_match)
 
@@ -346,6 +354,69 @@ class LiveRecipeRepositoryTests(unittest.TestCase):
         )
         self.assertEqual(shortages[0].ingredient_id, 14)
         self.assertEqual(shortages[0].quantity, Decimal("500.000000"))
+
+    def _published(self, title, lines, prep=10):
+        """Insert a published two-serving recipe with (ingredient, grams) lines."""
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                """INSERT INTO Recipes (author_id, title, instructions, base_servings,
+                                        prep_time_in_minutes, status)
+                   VALUES (%s, %s, 'Cook.', 2, %s, 'published')""",
+                (uuid_to_db(self.member), title, prep),
+            )
+            recipe_id = cursor.lastrowid
+            for ingredient_id, grams in lines:
+                cursor.execute(
+                    """INSERT INTO RecipeIngredients
+                       (recipe_id, ingredient_id, unit_id, required_quantity)
+                       VALUES (%s, %s, 1, %s)""",
+                    (recipe_id, ingredient_id, grams),
+                )
+        return recipe_id
+
+    def test_match_ranks_and_paginates_whole_recipes(self):
+        """FR-10: rank by cookability, shortages, then expiry use; pages count recipes."""
+        conn = self.connection
+        with conn.cursor() as cursor:
+            # Rice (1) and pasta (2) keep; flour (3) expires soon.
+            for ingredient_id, days in ((1, None), (2, None), (3, 2)):
+                expires = None if days is None else date.today() + timedelta(days=days)
+                cursor.execute(
+                    """INSERT INTO PantryItems
+                       (user_id, ingredient_id, unit_id, initial_quantity,
+                        remaining_quantity, storage_location, expiration_date)
+                       VALUES (%s, %s, 1, 1000, 1000, 'Pantry', %s)""",
+                    (uuid_to_db(self.member), ingredient_id, expires),
+                )
+        key = f"rank{uuid.uuid4().hex}"
+        # Titles run opposite to the expected ranking.
+        two_missing = self._published(f"{key} A", ((1, 5000), (2, 5000), (3, 10)))
+        one_missing = self._published(f"{key} B", ((1, 5000), (2, 10), (3, 10)))
+        cookable = self._published(f"{key} C", ((1, 10), (2, 10)))
+        cookable_expiring = self._published(f"{key} D", ((1, 10), (2, 10), (3, 10)))
+        slow = self._published(f"{key} E", ((1, 10), (2, 10)), prep=90)
+        self._published(f"{key} F", ())
+
+        def page(limit, offset, **filters):
+            found, total = RecipeService.match_pantry(
+                self.member, servings=2, title=key, limit=limit, offset=offset,
+                connection=conn, **filters,
+            )
+            return [(m.recipe.recipe_id, len(m.lines)) for m in found], total
+
+        self.assertEqual(
+            page(2, 0), ([(cookable_expiring, 3), (cookable, 2)], 5)
+        )
+        self.assertEqual(page(2, 2), ([(slow, 2), (one_missing, 3)], 5))
+        self.assertEqual(page(2, 4), ([(two_missing, 3)], 5))
+        self.assertEqual(page(2, 6), ([], 5))
+        self.assertEqual(page(20, 0, max_prep_time=30)[1], 4)
+        self.assertEqual(page(20, 0, tag_ids=(1,)), ([], 0))
+
+        single = RecipeService.match_recipe(
+            self.member, two_missing, servings=2, connection=conn
+        )
+        self.assertEqual((single.shortage_line_count, len(single.lines)), (2, 3))
 
 
 if __name__ == "__main__":

@@ -62,6 +62,21 @@ def _require_admin(connection, acting_admin_id: uuid.UUID) -> User:
     return admin
 
 
+def _validate_search_filters(title, max_prep_time, exclude_allergen_ids) -> dict:
+    """Validate the filters shared by recipe search and pantry matching."""
+    prep_time = validate_prep_time(max_prep_time)
+    if title is not None and len(title.strip()) > MAX_TITLE_LENGTH:
+        raise ValidationError(
+            f"Title filter must be {MAX_TITLE_LENGTH} characters or fewer.",
+            field_errors={"title": "Search term is too long."},
+        )
+    return {
+        "title": (title.strip() or None) if title is not None else None,
+        "max_prep_time": prep_time,
+        "exclude_allergen_ids": validate_tag_ids(exclude_allergen_ids or ()),
+    }
+
+
 def _get_owned(
     connection, recipe_id: int, user_id: uuid.UUID, *, lock: bool = False
 ) -> Recipe:
@@ -393,12 +408,7 @@ class RecipeService:
         """Search visible recipes with dietary & allergen filters and pagination (Q-02, FR-09)."""
         page_size, page_offset = validate_pagination(limit, offset)
         order = validate_sort_order(sort_order)
-        prep_time = validate_prep_time(max_prep_time)
-        if title is not None and len(title.strip()) > MAX_TITLE_LENGTH:
-            raise ValidationError(
-                f"Title filter must be {MAX_TITLE_LENGTH} characters or fewer.",
-                field_errors={"title": "Search term is too long."},
-            )
+        filters = _validate_search_filters(title, max_prep_time, exclude_allergen_ids)
 
         conn = connection or get_db()
         requested_tags = tag_ids
@@ -407,21 +417,15 @@ class RecipeService:
             requested_tags = preferences.dietary_tags if preferences else ()
             requested_tags = tuple(tag.tag_id for tag in requested_tags)
         cleaned_tags = validate_tag_ids(requested_tags or ())
-        cleaned_allergens = validate_tag_ids(exclude_allergen_ids or ())
 
-        kwargs = {}
-        if cleaned_allergens:
-            kwargs["exclude_allergen_ids"] = cleaned_allergens
         return RecipeRepository.search(
             conn,
             viewer_id,
-            title=(title.strip() or None) if title is not None else None,
-            max_prep_time=prep_time,
             required_tag_ids=cleaned_tags,
             sort_order=order,
             limit=page_size,
             offset=page_offset,
-            **kwargs,
+            **filters,
         )
 
     # ---------- Remix, saved recipes & allergens (Extended ER) ----------
@@ -534,28 +538,38 @@ class RecipeService:
         user_id: uuid.UUID,
         *,
         servings: int,
+        title: str | None = None,
+        max_prep_time: int | None = None,
+        tag_ids=(),
+        exclude_allergen_ids=(),
         limit: int = 20,
         offset: int = 0,
         connection=None,
-    ) -> list[RecipeMatch]:
-        """Rank visible recipes against the member's usable pantry (Q-03, FR-10)."""
+    ) -> tuple[list[RecipeMatch], int]:
+        """Rank visible recipes against the member's usable pantry (Q-03, FR-10).
+
+        The member's saved dietary tags always apply; ``tag_ids`` narrows further.
+        """
         requested_servings = validate_servings(servings, field_name="servings")
+        filters = _validate_search_filters(title, max_prep_time, exclude_allergen_ids)
+        selected_tags = validate_tag_ids(tag_ids)
         page_size, page_offset = validate_pagination(limit, offset)
 
         conn = connection or get_db()
         preferences = PreferenceRepository.get_for_user(conn, user_id)
         if preferences is None:
             raise NotFoundError("Member preferences not found.")
-        tag_ids = tuple(tag.tag_id for tag in preferences.dietary_tags)
+        saved_tags = tuple(tag.tag_id for tag in preferences.dietary_tags)
 
         return RecipeRepository.match_pantry(
             conn,
             user_id=user_id,
             servings=requested_servings,
             expiry_alert_days=preferences.expiry_alert_days,
-            required_tag_ids=tag_ids,
+            required_tag_ids=validate_tag_ids(saved_tags + selected_tags),
             limit=page_size,
             offset=page_offset,
+            **filters,
         )
 
     @staticmethod
@@ -572,7 +586,7 @@ class RecipeService:
         preferences = PreferenceRepository.get_for_user(conn, user_id)
         if preferences is None:
             raise NotFoundError("Member preferences not found.")
-        matches = RecipeRepository.match_pantry(
+        matches, _ = RecipeRepository.match_pantry(
             conn,
             user_id=user_id,
             servings=requested_servings,

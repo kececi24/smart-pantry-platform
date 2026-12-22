@@ -118,34 +118,33 @@ def index():
         int(raw) for raw in request.args.getlist("exclude_allergen_ids") if raw.isdigit()
     )
     sort_order = request.args.get("sort", "title")
-    match_mode = request.args.get("match") == "1"
+    match_mode = request.args.get("match") == "1" and viewer is not None
     match_servings = _safe_servings(request.args.get("servings"), 2)
 
+    filters = {
+        "title": title,
+        "max_prep_time": max_prep_time,
+        "tag_ids": tag_ids,
+        "exclude_allergen_ids": exclude_allergen_ids,
+        "limit": RECIPES_PER_PAGE,
+        "offset": (page - 1) * RECIPES_PER_PAGE,
+    }
+    matches: dict[int, object] = {}
     try:
-        search_kwargs = {
-            "title": title,
-            "max_prep_time": max_prep_time,
-            "tag_ids": tag_ids,
-            "sort_order": sort_order,
-            "limit": RECIPES_PER_PAGE,
-            "offset": (page - 1) * RECIPES_PER_PAGE,
-        }
-        if exclude_allergen_ids:
-            search_kwargs["exclude_allergen_ids"] = exclude_allergen_ids
-        recipes, total = RecipeService.search_recipes(viewer_id, **search_kwargs)
+        if match_mode:
+            # Q-03 supplies the page itself so recipes appear in match order (FR-10).
+            ranked, total = RecipeService.match_pantry(
+                viewer.user_id, servings=match_servings, **filters
+            )
+            recipes = [item.recipe for item in ranked]
+            matches = {item.recipe.recipe_id: item for item in ranked}
+        else:
+            recipes, total = RecipeService.search_recipes(
+                viewer_id, sort_order=sort_order, **filters
+            )
     except ApplicationError as exc:
         flash(exc.message, "danger")
         recipes, total = [], 0
-
-    matches: dict[int, object] = {}
-    if match_mode and viewer is not None:
-        try:
-            found = RecipeService.match_pantry(
-                viewer.user_id, servings=match_servings, limit=100
-            )
-            matches = {item.recipe.recipe_id: item for item in found}
-        except ApplicationError as exc:
-            flash(exc.message, "danger")
 
     _, _, available_tags = RecipeService.get_form_options()
     available_allergens = _optional_db_value(RecipeService.list_allergens, ())

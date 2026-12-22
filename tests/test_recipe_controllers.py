@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 import re
 import unittest
@@ -118,6 +119,51 @@ class RecipeControllerOfflineTests(unittest.TestCase):
         self.assertIn('name="q"', body)
         self.assertIn('name="tag_ids"', body)
         self.assertIn("No recipes match these filters.", body)
+
+    def test_match_mode_lists_recipes_in_ranked_order(self):
+        """FR-10: Q-03 decides the page, order, and total; plain search is not used."""
+        self._set_session_cookie(self.users[self.member_id])
+        base = _recipe(author_id=self.admin_id, status="published")
+        ranked = [
+            RecipeMatch(
+                recipe=replace(base, recipe_id=recipe_id, title=title),
+                full_match=missing == 0,
+                shortage_line_count=missing,
+                expiring_line_count=0,
+                lines=(),
+            )
+            for recipe_id, title, missing in ((9, "Zucchini Bake", 0), (8, "Apple Pie", 2))
+        ]
+        with patch.object(
+            RecipeService, "match_pantry", return_value=(ranked, 30)
+        ) as match, patch.object(RecipeService, "search_recipes") as search, patch.object(
+            RecipeService, "get_form_options", return_value=_FORM_OPTIONS
+        ):
+            response = self.client.get(
+                "/recipes/?match=1&servings=3&page=2&q=a&prep_time=20&tag_ids=1&sort=title"
+            )
+        search.assert_not_called()
+        kwargs = match.call_args.kwargs
+        self.assertEqual((kwargs["servings"], kwargs["title"]), (3, "a"))
+        self.assertEqual((kwargs["max_prep_time"], kwargs["tag_ids"]), (20, (1,)))
+        self.assertEqual(kwargs["offset"], kwargs["limit"])
+        body = response.get_data(as_text=True)
+        self.assertLess(body.index("Zucchini Bake"), body.index("Apple Pie"))
+        self.assertIn("Ready to cook", body)
+        self.assertIn("2 missing ingredients", body)
+        self.assertIn("30 recipes found", body)
+        self.assertIn("Best pantry match", body)
+
+    def test_guest_match_request_falls_back_to_search(self):
+        with patch.object(RecipeService, "match_pantry") as match, patch.object(
+            RecipeService, "search_recipes", return_value=([], 0)
+        ) as search, patch.object(
+            RecipeService, "get_form_options", return_value=_FORM_OPTIONS
+        ):
+            response = self.client.get("/recipes/?match=1")
+        self.assertEqual(response.status_code, 200)
+        match.assert_not_called()
+        search.assert_called_once()
 
     def test_protected_routes_require_authentication(self):
         member_paths = [
