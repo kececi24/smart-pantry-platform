@@ -79,6 +79,7 @@ def _render_form(
     detail=None,
     form: dict[str, object] | None = None,
     selected_tag_ids=(),
+    editing_line=None,
     status_code: int = 200,
     field_errors: dict[str, str] | None = None,
     form_error: str | None = None,
@@ -91,6 +92,7 @@ def _render_form(
             detail=detail,
             form=form or {},
             selected_tag_ids=set(selected_tag_ids),
+            editing_line=editing_line,
             ingredient_options=ingredient_options,
             unit_options=unit_options,
             ingredient_names={item_id: name for item_id, name in ingredient_options},
@@ -118,34 +120,33 @@ def index():
         int(raw) for raw in request.args.getlist("exclude_allergen_ids") if raw.isdigit()
     )
     sort_order = request.args.get("sort", "title")
-    match_mode = request.args.get("match") == "1"
+    match_mode = request.args.get("match") == "1" and viewer is not None
     match_servings = _safe_servings(request.args.get("servings"), 2)
 
+    filters = {
+        "title": title,
+        "max_prep_time": max_prep_time,
+        "tag_ids": tag_ids,
+        "exclude_allergen_ids": exclude_allergen_ids,
+        "limit": RECIPES_PER_PAGE,
+        "offset": (page - 1) * RECIPES_PER_PAGE,
+    }
+    matches: dict[int, object] = {}
     try:
-        search_kwargs = {
-            "title": title,
-            "max_prep_time": max_prep_time,
-            "tag_ids": tag_ids,
-            "sort_order": sort_order,
-            "limit": RECIPES_PER_PAGE,
-            "offset": (page - 1) * RECIPES_PER_PAGE,
-        }
-        if exclude_allergen_ids:
-            search_kwargs["exclude_allergen_ids"] = exclude_allergen_ids
-        recipes, total = RecipeService.search_recipes(viewer_id, **search_kwargs)
+        if match_mode:
+            # Q-03 supplies the page itself so recipes appear in match order (FR-10).
+            ranked, total = RecipeService.match_pantry(
+                viewer.user_id, servings=match_servings, **filters
+            )
+            recipes = [item.recipe for item in ranked]
+            matches = {item.recipe.recipe_id: item for item in ranked}
+        else:
+            recipes, total = RecipeService.search_recipes(
+                viewer_id, sort_order=sort_order, **filters
+            )
     except ApplicationError as exc:
         flash(exc.message, "danger")
         recipes, total = [], 0
-
-    matches: dict[int, object] = {}
-    if match_mode and viewer is not None:
-        try:
-            found = RecipeService.match_pantry(
-                viewer.user_id, servings=match_servings, limit=100
-            )
-            matches = {item.recipe.recipe_id: item for item in found}
-        except ApplicationError as exc:
-            flash(exc.message, "danger")
 
     _, _, available_tags = RecipeService.get_form_options()
     available_allergens = _optional_db_value(RecipeService.list_allergens, ())
@@ -428,9 +429,14 @@ def edit(recipe_id: int):
     except ApplicationError as exc:
         flash(exc.message, "danger")
         return redirect(url_for("recipes.mine"))
+    edit_line_id = _parse_int(request.args.get("edit_line"))
     return _render_form(
         recipe=detail.recipe,
         detail=detail,
+        editing_line=next(
+            (line for line in detail.ingredients if line.ingredient_id == edit_line_id),
+            None,
+        ),
         form={
             "title": detail.recipe.title,
             "instructions": detail.recipe.instructions or "",
@@ -509,6 +515,33 @@ def add_line(recipe_id: int):
         flash(exc.message, "danger")
     else:
         flash("Ingredient line added.", "success")
+    return redirect(url_for("recipes.edit", recipe_id=recipe_id))
+
+
+@recipes_bp.route(
+    "/<int:recipe_id>/lines/<int:ingredient_id>/edit", methods=["POST"]
+)
+@login_required
+def update_line(recipe_id: int, ingredient_id: int):
+    """Change the quantity, unit, or note of an owned recipe line (FR-08)."""
+    validate_csrf(request.form.get("csrf_token"))
+    viewer = current_user()
+    assert viewer is not None
+    try:
+        RecipeService.update_ingredient(
+            viewer.user_id,
+            recipe_id,
+            ingredient_id,
+            unit_id=_parse_int(request.form.get("unit_id")),
+            required_quantity=request.form.get("required_quantity", ""),
+            preparation_note=request.form.get("preparation_note", ""),
+        )
+    except ApplicationError as exc:
+        flash(exc.message, "danger")
+        return redirect(
+            url_for("recipes.edit", recipe_id=recipe_id, edit_line=ingredient_id)
+        )
+    flash("Ingredient line updated.", "success")
     return redirect(url_for("recipes.edit", recipe_id=recipe_id))
 
 

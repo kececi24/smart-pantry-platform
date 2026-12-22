@@ -20,8 +20,9 @@ import time
 from typing import Callable
 import uuid
 
-from smart_pantry.core.identifiers import uuid_from_db, uuid_to_db
+from smart_pantry.core.identifiers import uuid_from_db
 from smart_pantry.repositories.pantry_repository import PantryRepository
+from smart_pantry.repositories.recipe_repository import RecipeRepository
 from smart_pantry.seed_generator import DEFAULT_REFERENCE_DATE
 
 
@@ -203,11 +204,11 @@ def measure_callable(
     )
 
 
-def build_recipe_match_benchmark_query(
+def _recipe_match_arguments(
     user_id: uuid.UUID,
     *,
-    reference_date: date = DEFAULT_REFERENCE_DATE,
-    expiry_alert_days: int = 7,
+    reference_date: date,
+    expiry_alert_days: int,
     page: int = 1,
     per_page: int = 20,
 ) -> tuple[str, tuple[object, ...]]:
@@ -295,18 +296,14 @@ def build_recipe_match_benchmark_query(
             vr.title ASC
         LIMIT %s OFFSET %s
     """
-    uid_bytes = uuid_to_db(user_id)
-    params = (
-        reference_date,
-        alert_cutoff,
-        uid_bytes,
-        reference_date,
-        uid_bytes,
-        uid_bytes,
-        max(1, min(100, per_page)),
-        offset,
-    )
-    return sql, params
+    return {
+        "user_id": user_id,
+        "servings": 2,
+        "expiry_alert_days": expiry_alert_days,
+        "reference_date": reference_date,
+        "limit": per_page,
+        "offset": (page - 1) * per_page,
+    }
 
 
 def analyze_explain_rows(query_name: str, raw_rows: list[dict]) -> ExplainReport:
@@ -440,10 +437,10 @@ def explain_pantry_and_matching_queries(
         run_explain(connection, "Q-01 Usable Inventory Aggregation", agg_sql, agg_params)
     )
 
-    match_sql, match_params = build_recipe_match_benchmark_query(
-        target_user,
-        reference_date=reference_date,
-        expiry_alert_days=alert_days,
+    _, _, match_sql, match_params = RecipeRepository.build_match_queries(
+        **_recipe_match_arguments(
+            target_user, reference_date=reference_date, expiry_alert_days=alert_days
+        )
     )
     reports.append(
         run_explain(connection, "Q-03 Paginated Recipe Matching", match_sql, match_params)
@@ -539,17 +536,16 @@ def benchmark_recipe_matching_sql(
     repo = PantryRepository()
     alert_days = repo.get_user_expiry_alert_days(connection, target_user)
 
-    def _run_match(idx: int) -> list[dict]:
-        sql, params = build_recipe_match_benchmark_query(
-            target_user,
-            reference_date=reference_date,
-            expiry_alert_days=alert_days,
-            page=(idx % 5) + 1,
-            per_page=20,
+    def _run_match(idx: int):
+        return RecipeRepository.match_pantry(
+            connection,
+            **_recipe_match_arguments(
+                target_user,
+                reference_date=reference_date,
+                expiry_alert_days=alert_days,
+                page=(idx % 5) + 1,
+            ),
         )
-        with connection.cursor() as cursor:
-            cursor.execute(sql, params)
-            return list(cursor.fetchall())
 
     match_summary = measure_callable(
         "Q-03 paginated recipe matching",
@@ -558,8 +554,10 @@ def benchmark_recipe_matching_sql(
         requests=requests,
         target_p95_ms=target_p95_ms,
     )
-    match_sql, match_params = build_recipe_match_benchmark_query(
-        target_user, reference_date=reference_date, expiry_alert_days=alert_days
+    _, _, match_sql, match_params = RecipeRepository.build_match_queries(
+        **_recipe_match_arguments(
+            target_user, reference_date=reference_date, expiry_alert_days=alert_days
+        )
     )
     explain_report = run_explain(
         connection, "Q-03 Paginated Recipe Matching", match_sql, match_params

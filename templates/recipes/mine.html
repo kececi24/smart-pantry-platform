@@ -14,6 +14,7 @@
     <p class="is-size-7 has-text-grey mb-3">{{ total }} recipe{{ '' if total == 1 else 's' }}</p>
 
     {% if recipes %}
+      <div class="table-container">
       <table class="table is-fullwidth is-striped">
         <thead><tr><th>Title</th><th>Status</th><th>Servings</th><th>Preparation</th><th></th></tr></thead>
         <tbody>
@@ -31,6 +32,7 @@
           {% endfor %}
         </tbody>
       </table>
+      </div>
 
       {% if total_pages > 1 %}
         <nav class="pagination is-centered" aria-label="My recipe pages">

@@ -37,6 +37,8 @@ The application uses Python and Flask with server-rendered Jinja templates, MySQ
 - [Milestone 3 implementation report](docs/Milestone3.md)
 - [Extended ER diagram & design notes](docs/er_diagram.md)
 - [MVC architectural design](docs/MVC_Architectural_Design.md)
+- [Recipe matching performance (NFR-05)](docs/Recipe_Matching_Performance.md)
+- [Peer usability test plan and results sheet (NFR-06)](docs/Usability_Test.md)
 - [Database implementation contract](docs/Database_Implementation.md)
 - [Project charter](docs/Charter.md)
 - [Project plan](docs/Project_Plan.md)
@@ -147,7 +149,7 @@ Then open `http://127.0.0.1:5000` in your browser.
 - `/ingredients/custom` (`GET`, `POST`) — Member-submitted custom ingredients (unverified until reviewed by an administrator)
 - `/ingredients/new`, `/ingredients/<id>/edit`, `/ingredients/<id>/verify`, `/ingredients/<id>/delete`, `/ingredients/units/new`, `/ingredients/units/<id>/edit`, `/ingredients/units/<id>/delete` — Admin ingredient (with extended metadata, verification audit, allergens, dietary tags) and unit maintenance
 - `/recipes/`, `/recipes/<id>` — Public recipe catalog search with pantry matching & 1NF allergen exclusion filter, and recipe details with missing ingredients, cook-time display, one-click Cook, Save, and Remix
-- `/recipes/mine`, `/recipes/saved`, `/recipes/new`, `/recipes/<id>/edit`, `/recipes/<id>/remix`, `/recipes/<id>/save`, `/recipes/<id>/lines`, `/recipes/<id>/tags`, `/recipes/<id>/publish`, `/recipes/<id>/unpublish`, `/recipes/<id>/delete` — Owner recipe authoring, publishing, remix cloning, and personal saved recipes; `/recipes/<id>/moderate` for admins
+- `/recipes/mine`, `/recipes/saved`, `/recipes/new`, `/recipes/<id>/edit`, `/recipes/<id>/remix`, `/recipes/<id>/save`, `/recipes/<id>/lines`, `/recipes/<id>/lines/<ingredient id>/edit`, `/recipes/<id>/tags`, `/recipes/<id>/publish`, `/recipes/<id>/unpublish`, `/recipes/<id>/delete` — Owner recipe authoring, publishing, remix cloning, and personal saved recipes; `/recipes/<id>/moderate` for admins
 - `/consumption`, `/consumption/cooking`, `/consumption/direct`, `/consumption/<event_id>/edit`, `/consumption/<event_id>/delete`, `/reports` — Atomic FIFO recipe cooking & direct pantry consumption logging, event correction/deletion with stock restoration, and monthly consumption & top-cooked recipe reports
 - `/shopping-lists`, `/shopping-lists/<id>` — Owner-scoped shopping lists and items; adding the same ingredient merges it, purchased rows report a conflict, and lines added from a recipe show which recipe they came from
 - `/shopping-lists/recipe-shortages/<recipe id>`, `/recipes/<id>/shortages` — Review a recipe's missing amounts and add them to a list

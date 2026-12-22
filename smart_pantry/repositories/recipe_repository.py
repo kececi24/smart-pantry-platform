@@ -43,23 +43,35 @@ _SORT_SQL = {
     "recent": "r.created_at DESC, r.recipe_id DESC",
 }
 
-# Pantry stock within the member's expiry-alert window counts as soon expiring.
-_FIFO_STOCK_SQL = """
-    SELECT pi.ingredient_id, u.measurement_type,
-           pi.remaining_quantity * u.base_multiplier AS lot_base,
-           -- Running total minus this lot; see consumption_repository.fifo_allocations
-           -- for the MySQL 8.0 single-row window frame bug this avoids.
-           SUM(pi.remaining_quantity * u.base_multiplier) OVER (
-               PARTITION BY pi.ingredient_id, u.measurement_type
-               ORDER BY pi.created_at, pi.pantry_item_id
-               ROWS UNBOUNDED PRECEDING
-           ) - pi.remaining_quantity * u.base_multiplier AS prior_base,
-           (pi.expiration_date IS NOT NULL AND pi.expiration_date <= %s) AS expires_soon
-    FROM PantryItems pi
-    JOIN Units u ON u.unit_id = pi.unit_id
-    WHERE pi.user_id = %s
-      AND pi.remaining_quantity > 0
-      AND (pi.expiration_date IS NULL OR pi.expiration_date >= CURDATE())
+# One row per ingredient: usable stock, and how much of it FIFO consumes before
+# reaching the first lot inside the member's expiry-alert window. A requirement
+# uses soon-expiring stock exactly when it is larger than that amount, so recipe
+# lines never need to be joined to individual lots.
+_MATCH_STOCK_SQL = """
+    SELECT lots.ingredient_id, lots.measurement_type,
+           SUM(lots.lot_base) AS available_base,
+           MIN(CASE WHEN lots.expires_soon THEN lots.prior_base END)
+               AS base_before_expiring
+    FROM (
+        SELECT pi.ingredient_id, u.measurement_type,
+               pi.remaining_quantity * u.base_multiplier AS lot_base,
+               -- Running total minus this lot; see consumption_repository.fifo_allocations
+               -- for the MySQL 8.0 single-row window frame bug this avoids.
+               SUM(pi.remaining_quantity * u.base_multiplier) OVER (
+                   PARTITION BY pi.ingredient_id, u.measurement_type
+                   ORDER BY pi.created_at, pi.pantry_item_id
+                   ROWS UNBOUNDED PRECEDING
+               ) - pi.remaining_quantity * u.base_multiplier AS prior_base,
+               (pi.expiration_date IS NOT NULL AND pi.expiration_date <= %s)
+                   AS expires_soon
+        FROM PantryItems pi
+        JOIN Units u ON u.unit_id = pi.unit_id
+        WHERE pi.user_id = %s
+          AND pi.remaining_quantity > 0
+          AND (pi.expiration_date IS NULL
+               OR pi.expiration_date >= COALESCE(%s, CURDATE()))
+    ) lots
+    GROUP BY lots.ingredient_id, lots.measurement_type
 """
 
 _USABLE_STOCK_SQL = """
@@ -131,22 +143,53 @@ def _tag_union(tag_ids: Sequence[int]) -> str:
     return " UNION ALL ".join("SELECT %s AS tag_id" for _ in tag_ids)
 
 
-def _dietary_predicate(alias: str) -> str:
-    """Require every requested tag using nested NOT EXISTS (Q-02/Q-03)."""
-    return f"""
-        NOT EXISTS (
-            SELECT 1 FROM requested_tags rt
-            WHERE NOT EXISTS (
-                SELECT 1 FROM RecipeDietaryTags rdt
-                WHERE rdt.recipe_id = {alias}.recipe_id AND rdt.tag_id = rt.tag_id
-            )
-        )
-    """
-
-
 def _like_pattern(title: str) -> str:
     escaped = title.strip().replace("!", "!!").replace("%", "!%").replace("_", "!_")
     return f"%{escaped}%"
+
+
+def _visible_recipe_filters(
+    raw_viewer: bytes | None,
+    *,
+    title: str | None,
+    max_prep_time: int | None,
+    required_tag_ids: Sequence[int],
+    exclude_allergen_ids: Sequence[int],
+) -> tuple[list[str], list[object]]:
+    """Visibility and search predicates on ``Recipes r``, shared by Q-02 and Q-03."""
+    conditions = ["(r.status = 'published' OR r.author_id = %s)"]
+    params: list[object] = [raw_viewer]
+
+    if title:
+        conditions.append("r.title LIKE %s ESCAPE '!'")
+        params.append(_like_pattern(title))
+    if max_prep_time is not None:
+        conditions.append(
+            "r.prep_time_in_minutes IS NOT NULL AND r.prep_time_in_minutes <= %s"
+        )
+        params.append(max_prep_time)
+    if required_tag_ids:
+        conditions.append(
+            f"""NOT EXISTS (
+                SELECT 1 FROM ({_tag_union(required_tag_ids)}) rt
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM RecipeDietaryTags rdt
+                    WHERE rdt.recipe_id = r.recipe_id AND rdt.tag_id = rt.tag_id
+                )
+            )"""
+        )
+        params.extend(int(tag_id) for tag_id in required_tag_ids)
+    if exclude_allergen_ids:
+        placeholders = ", ".join(["%s"] * len(exclude_allergen_ids))
+        conditions.append(
+            f"""NOT EXISTS (
+                SELECT 1 FROM RecipeIngredients ri
+                JOIN IngredientAllergens ia ON ia.ingredient_id = ri.ingredient_id
+                WHERE ri.recipe_id = r.recipe_id AND ia.allergen_id IN ({placeholders})
+            )"""
+        )
+        params.extend(int(aid) for aid in exclude_allergen_ids)
+    return conditions, params
 
 
 class RecipeRepository:
@@ -403,6 +446,11 @@ class RecipeRepository:
         required_quantity: Decimal,
         preparation_note: str | None,
     ) -> RecipeIngredient:
+        """Update an existing line; the service confirms it exists first.
+
+        MySQL reports zero affected rows when the submitted values are unchanged,
+        so the row count cannot be used to detect a missing line.
+        """
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -417,7 +465,6 @@ class RecipeRepository:
                         ingredient_id,
                     ),
                 )
-                affected = cursor.rowcount
         except Exception as exc:
             if _has_error_code(exc, 1452):
                 raise ValidationError(
@@ -425,8 +472,6 @@ class RecipeRepository:
                     field_errors={"unit_id": "Select a valid unit."},
                 ) from exc
             raise
-        if affected == 0:
-            raise NotFoundError("That recipe line does not exist.")
         return RecipeIngredient(
             recipe_id=recipe_id,
             ingredient_id=ingredient_id,
@@ -517,38 +562,13 @@ class RecipeRepository:
             raise ValueError("Unsupported recipe sort order.")
 
         raw_viewer = uuid_to_db(viewer_id) if viewer_id is not None else None
-        conditions = ["(r.status = 'published' OR r.author_id = %s)"]
-        params: list[object] = [raw_viewer]
-
-        if title:
-            conditions.append("r.title LIKE %s ESCAPE '!'")
-            params.append(_like_pattern(title))
-        if max_prep_time is not None:
-            conditions.append(
-                "r.prep_time_in_minutes IS NOT NULL AND r.prep_time_in_minutes <= %s"
-            )
-            params.append(max_prep_time)
-        if required_tag_ids:
-            conditions.append(
-                f"""NOT EXISTS (
-                    SELECT 1 FROM ({_tag_union(required_tag_ids)}) rt
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM RecipeDietaryTags rdt
-                        WHERE rdt.recipe_id = r.recipe_id AND rdt.tag_id = rt.tag_id
-                    )
-                )"""
-            )
-            params.extend(int(tag_id) for tag_id in required_tag_ids)
-        if exclude_allergen_ids:
-            placeholders = ", ".join(["%s"] * len(exclude_allergen_ids))
-            conditions.append(
-                f"""NOT EXISTS (
-                    SELECT 1 FROM RecipeIngredients ri
-                    JOIN IngredientAllergens ia ON ia.ingredient_id = ri.ingredient_id
-                    WHERE ri.recipe_id = r.recipe_id AND ia.allergen_id IN ({placeholders})
-                )"""
-            )
-            params.extend(int(aid) for aid in exclude_allergen_ids)
+        conditions, params = _visible_recipe_filters(
+            raw_viewer,
+            title=title,
+            max_prep_time=max_prep_time,
+            required_tag_ids=required_tag_ids,
+            exclude_allergen_ids=exclude_allergen_ids,
+        )
 
         where_sql = " AND ".join(conditions)
         with connection.cursor() as cursor:
@@ -629,120 +649,143 @@ class RecipeRepository:
     # ---------- Q-03: pantry matching and expiry ranking ----------
 
     @staticmethod
-    def match_pantry(
-        connection,
+    def build_match_queries(
         *,
         user_id: uuid.UUID,
         servings: int,
         expiry_alert_days: int,
+        title: str | None = None,
+        max_prep_time: int | None = None,
         required_tag_ids: Sequence[int] = (),
+        exclude_allergen_ids: Sequence[int] = (),
         only_recipe_id: int | None = None,
+        reference_date: date | None = None,
         limit: int,
         offset: int,
-    ) -> list[RecipeMatch]:
+    ) -> tuple[str, tuple[object, ...], str, tuple[object, ...]]:
+        """Return the count and page SQL for Q-03 with their parameters.
+
+        ``reference_date`` defaults to today; benchmarks pass their fixture's date.
+        """
         raw_user = uuid_to_db(user_id)
-        cutoff = date.today() + timedelta(days=expiry_alert_days)
-        params: list[object] = []
-
-        cte_parts: list[str] = []
-        if required_tag_ids:
-            cte_parts.append(f"requested_tags AS ({_tag_union(required_tag_ids)})")
-            params.extend(int(tag_id) for tag_id in required_tag_ids)
-            dietary_filter = _dietary_predicate("e")
-        else:
-            dietary_filter = "TRUE"
-
-        cte_parts.extend(
-            [
-                """
-                visible AS (
-                    SELECT r.recipe_id, r.author_id, r.title, r.instructions,
-                           r.base_servings, r.prep_time_in_minutes, r.status,
-                           r.moderation_reason, r.created_at, r.updated_at
-                    FROM Recipes r
-                    WHERE r.status = 'published' OR r.author_id = %s
-                )""",
-                f"""
-                eligible AS (
-                    SELECT e.* FROM visible e WHERE {dietary_filter}
-                    {f"AND e.recipe_id = %s" if only_recipe_id is not None else ""}
-                )""",
-                """
-                scaled AS (
-                    SELECT e.recipe_id, ri.ingredient_id,
-                           ri.unit_id AS required_unit_id,
-                           ri.required_quantity * %s / e.base_servings AS required_base,
-                           u.measurement_type
-                    FROM eligible e
-                    JOIN RecipeIngredients ri ON ri.recipe_id = e.recipe_id
-                    JOIN Units u ON u.unit_id = ri.unit_id
-                )""",
-                f"stock AS ({_USABLE_STOCK_SQL})",
-                f"fifo AS ({_FIFO_STOCK_SQL})",
-                """
-                line_state AS (
-                    SELECT s.recipe_id, s.ingredient_id, s.required_unit_id,
-                           s.required_base,
-                           COALESCE(st.available_base, 0) AS available_base,
-                           GREATEST(s.required_base - COALESCE(st.available_base, 0), 0)
-                               AS shortage_base,
-                           COALESCE(SUM(
-                               CASE WHEN f.expires_soon THEN
-                                   GREATEST(
-                                       LEAST(s.required_base - COALESCE(f.prior_base, 0),
-                                             f.lot_base), 0)
-                               ELSE 0 END
-                           ), 0) AS expiring_used_base
-                    FROM scaled s
-                    LEFT JOIN stock st ON st.ingredient_id = s.ingredient_id
-                        AND st.measurement_type = s.measurement_type
-                    LEFT JOIN fifo f ON f.ingredient_id = s.ingredient_id
-                        AND f.measurement_type = s.measurement_type
-                    GROUP BY s.recipe_id, s.ingredient_id, s.required_unit_id,
-                             s.required_base
-                )""",
-                """
-                recipe_state AS (
-                    SELECT recipe_id,
-                           SUM(shortage_base) AS total_shortage_base,
-                           SUM(CASE WHEN shortage_base > 0 THEN 1 ELSE 0 END)
-                               AS shortage_line_count,
-                           SUM(CASE WHEN expiring_used_base > 0 THEN 1 ELSE 0 END)
-                               AS expiring_line_count
-                    FROM line_state GROUP BY recipe_id
-                )""",
-            ]
+        cutoff = (reference_date or date.today()) + timedelta(days=expiry_alert_days)
+        conditions, filter_params = _visible_recipe_filters(
+            raw_user,
+            title=title,
+            max_prep_time=max_prep_time,
+            required_tag_ids=required_tag_ids,
+            exclude_allergen_ids=exclude_allergen_ids,
         )
-        params.append(raw_user)
         if only_recipe_id is not None:
-            params.append(only_recipe_id)
-        params.extend([servings, raw_user, cutoff, raw_user, limit, offset])
+            conditions.append("r.recipe_id = %s")
+            filter_params.append(only_recipe_id)
+        where_sql = " AND ".join(conditions)
+
+        cte_parts = [
+            f"""
+            eligible AS (
+                SELECT r.recipe_id, r.author_id, r.title, r.instructions,
+                       r.base_servings, r.prep_time_in_minutes, r.status,
+                       r.moderation_reason, r.created_at, r.updated_at
+                FROM Recipes r
+                WHERE {where_sql}
+            )""",
+            """
+            scaled AS (
+                SELECT e.recipe_id, ri.ingredient_id,
+                       ri.unit_id AS required_unit_id,
+                       ri.required_quantity * u.base_multiplier * %s
+                           / e.base_servings AS required_base,
+                       u.measurement_type
+                FROM eligible e
+                JOIN RecipeIngredients ri ON ri.recipe_id = e.recipe_id
+                JOIN Units u ON u.unit_id = ri.unit_id
+            )""",
+            f"stock AS ({_MATCH_STOCK_SQL})",
+            """
+            line_state AS (
+                SELECT s.recipe_id, s.ingredient_id, s.required_unit_id,
+                       s.required_base,
+                       COALESCE(st.available_base, 0) AS available_base,
+                       GREATEST(s.required_base - COALESCE(st.available_base, 0), 0)
+                           AS shortage_base,
+                       COALESCE(s.required_base > st.base_before_expiring, 0)
+                           AS uses_expiring
+                FROM scaled s
+                LEFT JOIN stock st ON st.ingredient_id = s.ingredient_id
+                    AND st.measurement_type = s.measurement_type
+            )""",
+            """
+            recipe_state AS (
+                SELECT recipe_id,
+                       SUM(shortage_base) AS total_shortage_base,
+                       SUM(CASE WHEN shortage_base > 0 THEN 1 ELSE 0 END)
+                           AS shortage_line_count,
+                       SUM(uses_expiring) AS expiring_line_count
+                FROM line_state GROUP BY recipe_id
+            )""",
+            # Paginate whole recipes before joining their lines back in.
+            """
+            ranked AS (
+                SELECT rs.recipe_id, rs.shortage_line_count, rs.expiring_line_count,
+                       ROW_NUMBER() OVER (
+                           ORDER BY (rs.total_shortage_base = 0) DESC,
+                                    rs.shortage_line_count ASC,
+                                    rs.expiring_line_count DESC,
+                                    e.prep_time_in_minutes ASC,
+                                    e.title ASC, e.recipe_id ASC
+                       ) AS match_rank
+                FROM recipe_state rs
+                JOIN eligible e ON e.recipe_id = rs.recipe_id
+            )""",
+        ]
+        params = [
+            *filter_params, servings, cutoff, raw_user, reference_date,
+            offset, offset + limit,
+        ]
 
         sql = f"""
             WITH {', '.join(cte_parts)}
             SELECT e.recipe_id, e.author_id, e.title, e.instructions,
                    e.base_servings, e.prep_time_in_minutes, e.status,
                    e.moderation_reason, e.created_at, e.updated_at,
-                   rs.shortage_line_count, rs.expiring_line_count,
+                   rk.shortage_line_count, rk.expiring_line_count,
                    ls.ingredient_id, i.name AS ingredient_name,
                    du.unit_id AS default_unit_id, du.symbol AS default_symbol,
                    du.base_multiplier AS default_multiplier,
                    ls.required_base, ls.available_base, ls.shortage_base,
-                   ls.expiring_used_base
-            FROM recipe_state rs
-            JOIN eligible e ON e.recipe_id = rs.recipe_id
-            JOIN line_state ls ON ls.recipe_id = rs.recipe_id
+                   ls.uses_expiring
+            FROM ranked rk
+            JOIN eligible e ON e.recipe_id = rk.recipe_id
+            JOIN line_state ls ON ls.recipe_id = rk.recipe_id
             JOIN Ingredients i ON i.ingredient_id = ls.ingredient_id
             JOIN Units du ON du.unit_id = i.default_unit_id
-            ORDER BY (rs.total_shortage_base = 0) DESC,
-                     rs.shortage_line_count ASC,
-                     rs.expiring_line_count DESC,
-                     e.prep_time_in_minutes ASC,
-                     e.title ASC, e.recipe_id ASC, ls.ingredient_id ASC
-            LIMIT %s OFFSET %s
+            WHERE rk.match_rank > %s AND rk.match_rank <= %s
+            ORDER BY rk.match_rank ASC, ls.ingredient_id ASC
         """
+        count_sql = f"""
+            SELECT COUNT(*) AS total FROM Recipes r
+            WHERE {where_sql}
+              AND EXISTS (
+                  SELECT 1 FROM RecipeIngredients ri
+                  WHERE ri.recipe_id = r.recipe_id
+              )
+        """
+        return count_sql, tuple(filter_params), sql, tuple(params)
+
+    @staticmethod
+    def match_pantry(connection, **query) -> tuple[list[RecipeMatch], int]:
+        """Return one page of ranked recipes and the number of matchable recipes.
+
+        Takes the arguments of ``build_match_queries``. ``limit`` and ``offset``
+        count recipes, not ingredient lines. Recipes without ingredient lines have
+        nothing to match and are left out.
+        """
+        count_sql, count_params, sql, params = RecipeRepository.build_match_queries(**query)
         with connection.cursor() as cursor:
-            cursor.execute(sql, tuple(params))
+            cursor.execute(count_sql, count_params)
+            total = int(cursor.fetchone()["total"])
+            cursor.execute(sql, params)
             rows = cursor.fetchall()
 
         matches: "OrderedDict[int, RecipeMatch]" = OrderedDict()
@@ -773,7 +816,7 @@ class RecipeRepository:
                 unit_symbol=str(row["default_symbol"]),
                 available_quantity=_in_default_unit(row["available_base"], multiplier),
                 shortage_quantity=_in_default_unit(row["shortage_base"], multiplier),
-                uses_expiring_stock=Decimal(str(row["expiring_used_base"])) > 0,
+                uses_expiring_stock=bool(row["uses_expiring"]),
             )
             current = matches[recipe_id]
             matches[recipe_id] = RecipeMatch(
@@ -783,7 +826,7 @@ class RecipeRepository:
                 expiring_line_count=current.expiring_line_count,
                 lines=current.lines + (line,),
             )
-        return list(matches.values())
+        return list(matches.values()), total
 
     # ---------- Q-04: missing items for selected servings ----------
 
@@ -799,7 +842,8 @@ class RecipeRepository:
         sql = f"""
             WITH scaled AS (
                 SELECT ri.ingredient_id,
-                       ri.required_quantity * %s / r.base_servings AS required_base,
+                       ri.required_quantity * u.base_multiplier * %s
+                           / r.base_servings AS required_base,
                        u.measurement_type
                 FROM Recipes r
                 JOIN RecipeIngredients ri ON ri.recipe_id = r.recipe_id

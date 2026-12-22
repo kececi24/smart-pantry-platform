@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 import re
 import unittest
@@ -119,6 +120,51 @@ class RecipeControllerOfflineTests(unittest.TestCase):
         self.assertIn('name="tag_ids"', body)
         self.assertIn("No recipes match these filters.", body)
 
+    def test_match_mode_lists_recipes_in_ranked_order(self):
+        """FR-10: Q-03 decides the page, order, and total; plain search is not used."""
+        self._set_session_cookie(self.users[self.member_id])
+        base = _recipe(author_id=self.admin_id, status="published")
+        ranked = [
+            RecipeMatch(
+                recipe=replace(base, recipe_id=recipe_id, title=title),
+                full_match=missing == 0,
+                shortage_line_count=missing,
+                expiring_line_count=0,
+                lines=(),
+            )
+            for recipe_id, title, missing in ((9, "Zucchini Bake", 0), (8, "Apple Pie", 2))
+        ]
+        with patch.object(
+            RecipeService, "match_pantry", return_value=(ranked, 30)
+        ) as match, patch.object(RecipeService, "search_recipes") as search, patch.object(
+            RecipeService, "get_form_options", return_value=_FORM_OPTIONS
+        ):
+            response = self.client.get(
+                "/recipes/?match=1&servings=3&page=2&q=a&prep_time=20&tag_ids=1&sort=title"
+            )
+        search.assert_not_called()
+        kwargs = match.call_args.kwargs
+        self.assertEqual((kwargs["servings"], kwargs["title"]), (3, "a"))
+        self.assertEqual((kwargs["max_prep_time"], kwargs["tag_ids"]), (20, (1,)))
+        self.assertEqual(kwargs["offset"], kwargs["limit"])
+        body = response.get_data(as_text=True)
+        self.assertLess(body.index("Zucchini Bake"), body.index("Apple Pie"))
+        self.assertIn("Ready to cook", body)
+        self.assertIn("2 missing ingredients", body)
+        self.assertIn("30 recipes found", body)
+        self.assertIn("Best pantry match", body)
+
+    def test_guest_match_request_falls_back_to_search(self):
+        with patch.object(RecipeService, "match_pantry") as match, patch.object(
+            RecipeService, "search_recipes", return_value=([], 0)
+        ) as search, patch.object(
+            RecipeService, "get_form_options", return_value=_FORM_OPTIONS
+        ):
+            response = self.client.get("/recipes/?match=1")
+        self.assertEqual(response.status_code, 200)
+        match.assert_not_called()
+        search.assert_called_once()
+
     def test_protected_routes_require_authentication(self):
         member_paths = [
             ("GET", "/recipes/new"),
@@ -127,6 +173,7 @@ class RecipeControllerOfflineTests(unittest.TestCase):
             ("POST", "/recipes/"),
             ("POST", "/recipes/7/edit"),
             ("POST", "/recipes/7/lines"),
+            ("POST", "/recipes/7/lines/14/edit"),
             ("POST", "/recipes/7/lines/14/delete"),
             ("POST", "/recipes/7/tags"),
             ("POST", "/recipes/7/publish"),
@@ -259,7 +306,40 @@ class RecipeControllerOfflineTests(unittest.TestCase):
         body = edit.get_data(as_text=True)
         self.assertIn("Edit recipe", body)
         self.assertIn("Ingredient lines", body)
+        self.assertIn("Add ingredient line", body)
         _extract_csrf(body)
+
+    def test_edit_ingredient_line(self):
+        """FR-08: a line opens prefilled, saves, and reopens after a rejected change."""
+        self._set_session_cookie(self.users[self.member_id])
+        with patch.object(
+            RecipeService, "get_owned_detail", return_value=_detail(author_id=self.member_id)
+        ), patch.object(RecipeService, "get_form_options", return_value=_FORM_OPTIONS):
+            body = self.client.get("/recipes/7/edit?edit_line=14").get_data(as_text=True)
+            unknown = self.client.get("/recipes/7/edit?edit_line=99").get_data(as_text=True)
+        self.assertIn('action="/recipes/7/lines/14/edit"', body)
+        self.assertIn('value="500"', body)
+        self.assertIn('value="1" selected', body)
+        self.assertIn("Save ingredient line", body)
+        self.assertIn("Add ingredient line", unknown)
+
+        data = {"unit_id": "1", "required_quantity": "250", "preparation_note": "diced"}
+        with patch.object(RecipeService, "update_ingredient") as update:
+            self.assertEqual(
+                self.client.post("/recipes/7/lines/14/edit", data=data).status_code, 403
+            )
+            update.assert_not_called()
+            data["csrf_token"] = _extract_csrf(body)
+            saved = self.client.post("/recipes/7/lines/14/edit", data=data)
+            self.assertEqual(update.call_args.args, (self.member_id, 7, 14))
+            self.assertEqual(
+                update.call_args.kwargs,
+                {"unit_id": 1, "required_quantity": "250", "preparation_note": "diced"},
+            )
+            update.side_effect = ValidationError("Bad unit.")
+            rejected = self.client.post("/recipes/7/lines/14/edit", data=data)
+        self.assertEqual(saved.headers["Location"], "/recipes/7/edit")
+        self.assertEqual(rejected.headers["Location"], "/recipes/7/edit?edit_line=14")
 
 
 if __name__ == "__main__":

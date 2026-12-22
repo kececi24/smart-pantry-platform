@@ -967,6 +967,22 @@ button:focus-visible {
   .page-section {
     padding-inline: 0.75rem;
   }
+
+  .breadcrumb {
+    white-space: normal;
+  }
+
+  /* Bulma keeps both sides of a mobile level at full width; let them wrap. */
+  .level.is-mobile {
+    flex-wrap: wrap;
+  }
+
+  .level.is-mobile > .level-left,
+  .level.is-mobile > .level-right {
+    flex-flow: row wrap;
+    flex-shrink: 1;
+    min-width: 0;
+  }
 }
 
 .feed-cover-link {

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 from decimal import Decimal
+import json
 import os
+from pathlib import Path
 import unittest
 from unittest.mock import ANY, patch
 import uuid
@@ -18,6 +20,7 @@ from smart_pantry.core.database import connect_from_config
 from smart_pantry.core.errors import (
     AuthorizationError,
     ConflictError,
+    NotFoundError,
     ValidationError,
 )
 from smart_pantry.core.identifiers import new_uuid7, uuid_to_db
@@ -41,6 +44,12 @@ from smart_pantry.repositories.preference_repository import PreferenceRepository
 from smart_pantry.repositories.recipe_repository import RecipeRepository
 from smart_pantry.repositories.user_repository import UserRepository
 from smart_pantry.services.recipe_service import RecipeService
+
+
+MATCHING_FIXTURE = json.loads(
+    (Path(__file__).parent / "fixtures" / "matching_cases.json").read_text(encoding="utf-8")
+)
+GRAM = 1  # Unit identifier from migrations/002_reference_data.up.sql
 
 
 class _FakeConnection:
@@ -218,13 +227,19 @@ class RecipeServiceUnitTests(unittest.TestCase):
             user_id=self.author,
             expiry_alert_days=14,
             preferred_sort_order="expiry",
+            dietary_tags=(DietaryTag(tag_id=3, name="Gluten-Free"),),
         )
         with patch.object(
             PreferenceRepository, "get_for_user", return_value=preferences
-        ), patch.object(RecipeRepository, "match_pantry", return_value=[]) as match:
+        ), patch.object(
+            RecipeRepository, "match_pantry", return_value=([], 0)
+        ) as match:
             RecipeService.match_pantry(
-                self.author, servings=3, connection=self.conn
+                self.author, servings=3, tag_ids=(1, 3), title="  soup ",
+                connection=self.conn,
             )
+        self.assertEqual(match.call_args.kwargs["required_tag_ids"], (1, 3))
+        self.assertEqual(match.call_args.kwargs["title"], "soup")
         self.assertEqual(match.call_args.kwargs["servings"], 3)
         self.assertEqual(match.call_args.kwargs["expiry_alert_days"], 14)
 
@@ -337,7 +352,9 @@ class LiveRecipeRepositoryTests(unittest.TestCase):
                    VALUES (%s, 14, 1, 1000, 1000, 'Fridge', %s)""",
                 (uuid_to_db(self.member), date.today() + timedelta(days=2)),
             )
-        matches = RecipeService.match_pantry(self.member, servings=2, connection=conn)
+        matches, _ = RecipeService.match_pantry(
+            self.member, servings=2, title="Tomato Soup", connection=conn
+        )
         match = next(m for m in matches if m.recipe.recipe_id == created.recipe_id)
         self.assertTrue(match.full_match)
 
@@ -346,6 +363,230 @@ class LiveRecipeRepositoryTests(unittest.TestCase):
         )
         self.assertEqual(shortages[0].ingredient_id, 14)
         self.assertEqual(shortages[0].quantity, Decimal("500.000000"))
+
+    def test_edit_ingredient_line(self):
+        """FR-08: owners change a line; bad units, strangers, and missing lines fail."""
+        conn = self.connection
+        recipe_id = self._published("Editable", ((1, GRAM, 100),))
+
+        def edit(user=self.member, ingredient=1, unit=2, quantity="0.5"):
+            return RecipeService.update_ingredient(
+                user, recipe_id, ingredient, unit_id=unit,
+                required_quantity=quantity, preparation_note="rinsed", connection=conn,
+            )
+
+        edit()
+        edit()  # Saving unchanged values is not an error.
+        for error, changes in (
+            (ValidationError, {"unit": 4}),
+            (ValidationError, {"quantity": "0"}),
+            (NotFoundError, {"ingredient": 2}),
+            (AuthorizationError, {"user": new_uuid7()}),
+        ):
+            with self.subTest(changes), self.assertRaises(error):
+                edit(**changes)
+        (line,) = RecipeRepository.list_ingredients(conn, recipe_id)
+        self.assertEqual(
+            (line.unit_id, line.required_quantity, line.preparation_note),
+            (2, Decimal("0.5"), "rinsed"),
+        )
+
+    def _published(self, title, lines, *, prep=10, servings=2):
+        """Insert a published recipe with (ingredient, unit, quantity) lines."""
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                """INSERT INTO Recipes (author_id, title, instructions, base_servings,
+                                        prep_time_in_minutes, status)
+                   VALUES (%s, %s, 'Cook.', %s, %s, 'published')""",
+                (uuid_to_db(self.member), title, servings, prep),
+            )
+            recipe_id = cursor.lastrowid
+            for ingredient_id, unit_id, quantity in lines:
+                cursor.execute(
+                    """INSERT INTO RecipeIngredients
+                       (recipe_id, ingredient_id, unit_id, required_quantity)
+                       VALUES (%s, %s, %s, %s)""",
+                    (recipe_id, ingredient_id, unit_id, quantity),
+                )
+        return recipe_id
+
+    def _lot(self, ingredient_id, unit_id, remaining, days, *, user=None):
+        """Insert a pantry lot expiring ``days`` from MySQL's current date."""
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                """INSERT INTO PantryItems
+                   (user_id, ingredient_id, unit_id, initial_quantity,
+                    remaining_quantity, storage_location, expiration_date)
+                   VALUES (%s, %s, %s, 9999, %s, 'Pantry',
+                           DATE_ADD(CURDATE(), INTERVAL %s DAY))""",
+                (uuid_to_db(user or self.member), ingredient_id, unit_id, remaining, days),
+            )
+
+    def _clear_pantry(self):
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM PantryItems WHERE user_id = %s", (uuid_to_db(self.member),)
+            )
+
+    def test_match_agrees_with_hand_worked_fixture(self):
+        """NFR-07: Q-03 and Q-04 both reproduce the independently worked amounts."""
+        for case in MATCHING_FIXTURE["cases"]:
+            with self.subTest(case["name"]):
+                self._clear_pantry()
+                for lot in case["lots"]:
+                    self._lot(*lot)
+                recipe_id = self._published(
+                    "Fixture", case["lines"], servings=case["base_servings"]
+                )
+                expected = {
+                    int(key): tuple(Decimal(value) for value in values)
+                    for key, values in case["expected"].items()
+                }
+                missing = {key: row[2] for key, row in expected.items() if row[2] > 0}
+
+                match = RecipeService.match_recipe(
+                    self.member, recipe_id, servings=case["servings"],
+                    connection=self.connection,
+                )
+                self.assertEqual(
+                    {
+                        line.ingredient_id: (
+                            line.required_quantity,
+                            line.available_quantity,
+                            line.shortage_quantity,
+                        )
+                        for line in match.lines
+                    },
+                    expected,
+                )
+                self.assertEqual(
+                    (match.full_match, match.shortage_line_count),
+                    (not missing, len(missing)),
+                )
+                shortages = RecipeService.missing_items(
+                    self.member, recipe_id, servings=case["servings"],
+                    connection=self.connection,
+                )
+                self.assertEqual({s.ingredient_id: s.quantity for s in shortages}, missing)
+
+    def test_match_ranking_fixture(self):
+        """FR-10/NFR-07: order, expired stock, and expiring use match the hand-worked cases."""
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE UserPreferences SET expiry_alert_days = 7 WHERE user_id = %s",
+                (uuid_to_db(self.member),),
+            )
+        for case in MATCHING_FIXTURE["ranking"]["cases"]:
+            with self.subTest(case["name"]):
+                self._clear_pantry()
+                for lot in case["lots"]:
+                    self._lot(*lot)
+                key = f"rank{uuid.uuid4().hex}"
+                expected = []
+                for position, recipe in enumerate(case["recipes"]):
+                    # Reverse titles so the alphabetical tie-break cannot hide a bug.
+                    recipe_id = self._published(
+                        f"{key} {chr(ord('Z') - position)}", recipe["lines"], servings=1
+                    )
+                    expected.append((recipe_id, *recipe["expected"]))
+                found, _ = RecipeService.match_pantry(
+                    self.member, servings=1, title=key, connection=self.connection
+                )
+                self.assertEqual(
+                    [
+                        (m.recipe.recipe_id, m.full_match, m.shortage_line_count,
+                         m.expiring_line_count)
+                        for m in found
+                    ],
+                    expected,
+                )
+
+    def test_match_applies_dietary_fixture(self):
+        """FR-10/NFR-07: a recipe must carry every tag saved by the member."""
+        key = f"diet{uuid.uuid4().hex}"
+        names = {}
+        with self.connection.cursor() as cursor:
+            for name, tags in MATCHING_FIXTURE["dietary"]["recipes"].items():
+                recipe_id = self._published(f"{key} {name}", ((1, GRAM, 1),))
+                names[recipe_id] = name
+                for tag_id in tags:
+                    cursor.execute(
+                        "INSERT INTO RecipeDietaryTags (recipe_id, tag_id) VALUES (%s, %s)",
+                        (recipe_id, tag_id),
+                    )
+            for case in MATCHING_FIXTURE["dietary"]["expected"]:
+                with self.subTest(case["member_tags"]):
+                    raw_id = uuid_to_db(self.member)
+                    cursor.execute("DELETE FROM UserDietaryTags WHERE user_id = %s", (raw_id,))
+                    for tag_id in case["member_tags"]:
+                        cursor.execute(
+                            "INSERT INTO UserDietaryTags (user_id, tag_id) VALUES (%s, %s)",
+                            (raw_id, tag_id),
+                        )
+                    found, total = RecipeService.match_pantry(
+                        self.member, servings=1, title=key, connection=self.connection
+                    )
+                    self.assertEqual(
+                        {names[m.recipe.recipe_id] for m in found}, set(case["recipes"])
+                    )
+                    self.assertEqual(total, len(case["recipes"]))
+
+    def test_match_ignores_other_members_stock(self):
+        """FR-10: another member's pantry never makes a recipe cookable."""
+        other = new_uuid7()
+        with self.connection.cursor() as cursor:  # Rolled back in tearDown.
+            cursor.execute(
+                """INSERT INTO Users (user_id, full_name, normalized_email, password_hash)
+                   VALUES (%s, 'Other', %s, 'test-only')""",
+                (uuid_to_db(other), f"other-{uuid.uuid4()}@example.test"),
+            )
+        self._lot(1, GRAM, 1000, 2, user=other)
+        recipe_id = self._published("Private stock", ((1, GRAM, 100),))
+        match = RecipeService.match_recipe(
+            self.member, recipe_id, servings=2, connection=self.connection
+        )
+        self.assertEqual(
+            (match.full_match, match.expiring_line_count, match.lines[0].available_quantity),
+            (False, 0, Decimal(0)),
+        )
+
+    def test_match_ranks_and_paginates_whole_recipes(self):
+        """FR-10: rank by cookability, shortages, then expiry use; pages count recipes."""
+        conn = self.connection
+        # Rice (1) and pasta (2) keep; flour (3) expires soon.
+        for ingredient_id, days in ((1, None), (2, None), (3, 2)):
+            self._lot(ingredient_id, GRAM, 1000, days)
+        key = f"rank{uuid.uuid4().hex}"
+        # Titles run opposite to the expected ranking.
+        two_missing = self._published(f"{key} A", ((1, 1, 5000), (2, 1, 5000), (3, 1, 10)))
+        one_missing = self._published(f"{key} B", ((1, 1, 5000), (2, 1, 10), (3, 1, 10)))
+        cookable = self._published(f"{key} C", ((1, 1, 10), (2, 1, 10)))
+        cookable_expiring = self._published(
+            f"{key} D", ((1, 1, 10), (2, 1, 10), (3, 1, 10))
+        )
+        slow = self._published(f"{key} E", ((1, 1, 10), (2, 1, 10)), prep=90)
+        self._published(f"{key} F", ())
+
+        def page(limit, offset, **filters):
+            found, total = RecipeService.match_pantry(
+                self.member, servings=2, title=key, limit=limit, offset=offset,
+                connection=conn, **filters,
+            )
+            return [(m.recipe.recipe_id, len(m.lines)) for m in found], total
+
+        self.assertEqual(
+            page(2, 0), ([(cookable_expiring, 3), (cookable, 2)], 5)
+        )
+        self.assertEqual(page(2, 2), ([(slow, 2), (one_missing, 3)], 5))
+        self.assertEqual(page(2, 4), ([(two_missing, 3)], 5))
+        self.assertEqual(page(2, 6), ([], 5))
+        self.assertEqual(page(20, 0, max_prep_time=30)[1], 4)
+        self.assertEqual(page(20, 0, tag_ids=(1,)), ([], 0))
+
+        single = RecipeService.match_recipe(
+            self.member, two_missing, servings=2, connection=conn
+        )
+        self.assertEqual((single.shortage_line_count, len(single.lines)), (2, 3))
 
 
 if __name__ == "__main__":
